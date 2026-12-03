@@ -4,6 +4,7 @@ namespace A8C\SpecialProjects\Atlantis\REST;
 
 use A8C\SpecialProjects\Atlantis\Message_Query;
 use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\AutoUpdatePluginsFilter;
+use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\PluginPairs;
 use A8C\SpecialProjects\Atlantis\Modules\BotProtection\BotProtection;
 use A8C\SpecialProjects\Atlantis\Modules\Messages\CustomTable;
 use A8C\SpecialProjects\Atlantis\Plugin;
@@ -117,6 +118,12 @@ class Status_Controller {
 		// is what tells a managed site that was never given an endpoint from one that is healthy.
 		if ( isset( $modules['autoupdates'] ) && true === $modules['autoupdates']['enabled'] ) {
 			$modules['autoupdates'] += AutoUpdatePluginsFilter::get_settings_state();
+		}
+
+		// Reported whether or not the module is on: a mismatched pair is broken either way, e.g. MailPoet
+		// Premium switched off because it no longer matches MailPoet.
+		if ( isset( $modules['autoupdates'] ) ) {
+			$modules['autoupdates']['mismatched_pairs'] = PluginPairs::get_mismatched_pairs();
 		}
 
 		// Bot Protection is mandatory, so its shared `enabled` flag (from

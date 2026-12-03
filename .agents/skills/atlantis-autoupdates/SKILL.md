@@ -21,12 +21,15 @@ Use this skill when:
 | `PluginFilterAdminUI.php` | Plugins-screen UI for per-plugin enable/disable of Atlantis filter rules. |
 | `PluginFilterRules.php` | Shared source of truth for disabled plugin list and external callback checks. |
 | `Helpers.php` | Delay tracking and cleanup helpers. |
+| `PluginPairs.php` | Plugins that must share a major.minor version (MailPoet + Premium by default), catch-up detection, mismatch reporting. |
+| `PairedCatchUp.php` | Cron follow-up that re-checks updates and runs the updater shortly after one plugin of a pair updates. |
 
 ## Key Behaviors
 
 - Uses time/day windows to determine update eligibility.
 - Supports temporary no-update holiday windows.
 - Adds staged delay behavior per plugin version.
+- An update that brings a paired plugin back level with its partner skips the delay and the window. Never hold the leading plugin back waiting for its partner's offer: MailPoet clamps Premium's offer to the installed free version, so Premium can only follow.
 - Supports per-plugin bypass via site option `plugin_autoupdate_filter_disabled_plugins`.
 - If external `disable_autoupdate_specific_plugins` exists, Atlantis respects it in UI messaging.
 - Centralized settings are optional. There is no built-in endpoint: `get_settings_endpoint()` reads the `a8csp_atlantis_autoupdate_settings_url` option (or the constant/filter). With none configured the module makes no remote request, holds nothing back and never fails closed; fail-closed and last-known-good only apply once an endpoint is set.

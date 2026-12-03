@@ -6,7 +6,9 @@
 declare(strict_types=1);
 
 use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\AutoUpdatePluginsFilter;
+use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\PairedCatchUp;
 use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\PluginFilterAdminUI;
+use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\PluginPairs;
 use PHPUnit\Framework\Assert;
 use Tests\Support\IntegrationTester;
 
@@ -21,6 +23,20 @@ class AutoupdatesTestCest {
 	 * @var string
 	 */
 	private const SETTINGS_URL = 'https://settings.test/wp-json/example/v1/settings/';
+
+	/**
+	 * The free plugin of the fake pair the pairing tests install.
+	 *
+	 * @var string
+	 */
+	private const PAIRED_FREE = 'example/example.php';
+
+	/**
+	 * The premium plugin of the fake pair the pairing tests install.
+	 *
+	 * @var string
+	 */
+	private const PAIRED_PREMIUM = 'example-premium/example-premium.php';
 
 	/**
 	 * Configures a settings endpoint, since the module ships with none and most of what is
@@ -517,6 +533,207 @@ class AutoupdatesTestCest {
 	}
 
 	/**
+	 * Only the update that brings a paired plugin back to its partner's major.minor counts as a catch-up.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function paired_catch_up_is_only_the_update_that_levels_the_pair( IntegrationTester $i ): void {
+		$this->with_fake_pair(
+			'5.47.0',
+			'5.46.0',
+			true,
+			function () {
+				Assert::assertTrue( PluginPairs::is_catch_up( self::PAIRED_PREMIUM, '5.47.0' ) );
+				Assert::assertTrue( PluginPairs::is_catch_up( self::PAIRED_PREMIUM, '5.47.2' ), 'Any patch of the matching minor levels the pair.' );
+				Assert::assertFalse( PluginPairs::is_catch_up( self::PAIRED_PREMIUM, '5.46.1' ), 'A patch of the old minor leaves the pair mismatched.' );
+				Assert::assertFalse( PluginPairs::is_catch_up( self::PAIRED_FREE, '5.48.0' ), 'The plugin that is ahead is not catching up.' );
+				Assert::assertFalse( PluginPairs::is_catch_up( 'akismet/akismet.php', '5.47.0' ), 'An unpaired plugin is never a catch-up.' );
+
+				Assert::assertSame(
+					array(
+						array(
+							'plugin'          => self::PAIRED_FREE,
+							'version'         => '5.47.0',
+							'partner'         => self::PAIRED_PREMIUM,
+							'partner_version' => '5.46.0',
+						),
+					),
+					PluginPairs::get_mismatched_pairs()
+				);
+			}
+		);
+
+		$this->with_fake_pair(
+			'5.46.0',
+			'5.47.0',
+			true,
+			function () {
+				Assert::assertTrue( PluginPairs::is_catch_up( self::PAIRED_FREE, '5.47.0' ), 'Either plugin can be the one behind.' );
+			}
+		);
+
+		$this->with_fake_pair(
+			'5.46.0',
+			'5.46.0',
+			true,
+			function () {
+				Assert::assertFalse( PluginPairs::is_catch_up( self::PAIRED_FREE, '5.46.1' ) );
+				Assert::assertSame( array(), PluginPairs::get_mismatched_pairs() );
+			}
+		);
+
+		$this->with_fake_pair(
+			'5.47.0',
+			'5.46.0',
+			false,
+			function () {
+				Assert::assertFalse( PluginPairs::is_catch_up( self::PAIRED_PREMIUM, '5.47.0' ), 'An inactive partner breaks nothing.' );
+				Assert::assertSame( array(), PluginPairs::get_mismatched_pairs() );
+			}
+		);
+	}
+
+	/**
+	 * A catch-up waits for neither the update window nor the release delay, while any other update still does.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function paired_catch_up_skips_the_window_and_the_delay( IntegrationTester $i ): void {
+		$module    = new AutoUpdatePluginsFilter();
+		$catch_up  = (object) array(
+			'plugin'      => self::PAIRED_PREMIUM,
+			'slug'        => 'example-premium',
+			'new_version' => '5.47.0',
+		);
+		$leap      = (object) array(
+			'plugin'      => self::PAIRED_FREE,
+			'slug'        => 'example',
+			'new_version' => '5.48.0',
+		);
+		$no_window = function () {
+			return array( 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun' );
+		};
+		$requests  = 0;
+		$count     = function () use ( &$requests ) {
+			++$requests;
+			return new WP_Error( 'http_request_blocked', 'Blocked in tests.' );
+		};
+
+		$this->set_module_settings( $module, new \stdClass() );
+		add_filter( 'plugin_autoupdate_filter_days_off', $no_window );
+		add_filter( 'pre_http_request', $count );
+
+		try {
+			$this->with_fake_pair(
+				'5.47.0',
+				'5.46.0',
+				true,
+				function () use ( $module, $catch_up, $leap, &$requests ) {
+					Assert::assertTrue( $module->filter_auto_update_specific_times( false, $catch_up ) );
+					Assert::assertFalse( $module->filter_auto_update_specific_times( true, $leap ), 'Other updates still wait for the window.' );
+
+					Assert::assertTrue( $module->filter_enforce_delay( true, $catch_up ) );
+					Assert::assertSame( 0, $requests, 'A catch-up does not look up a release date.' );
+				}
+			);
+		} finally {
+			remove_filter( 'plugin_autoupdate_filter_days_off', $no_window );
+			remove_filter( 'pre_http_request', $count );
+		}
+	}
+
+	/**
+	 * Updating a paired plugin, or installing one from a zip, schedules a catch-up; updating anything else does not.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function updating_a_paired_plugin_schedules_a_catch_up( IntegrationTester $i ): void {
+		$catch_up = new PairedCatchUp();
+		$pairs    = function () {
+			return array( array( self::PAIRED_FREE, self::PAIRED_PREMIUM ) );
+		};
+
+		add_filter( 'a8csp_atlantis_autoupdate_plugin_pairs', $pairs );
+		wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 0 ) );
+
+		try {
+			$catch_up->maybe_schedule_after_upgrade(
+				(object) array(),
+				array(
+					'action'  => 'update',
+					'type'    => 'plugin',
+					'plugins' => array( 'akismet/akismet.php' ),
+				)
+			);
+			Assert::assertFalse( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
+
+			$catch_up->maybe_schedule_after_upgrade(
+				(object) array(),
+				array(
+					'action'  => 'update',
+					'type'    => 'plugin',
+					'plugins' => array( 'akismet/akismet.php', self::PAIRED_FREE ),
+				)
+			);
+			Assert::assertIsInt( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
+
+			wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 0 ) );
+			$catch_up->maybe_schedule_after_upgrade(
+				(object) array(),
+				array(
+					'action' => 'install',
+					'type'   => 'plugin',
+				)
+			);
+			Assert::assertIsInt( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
+		} finally {
+			remove_filter( 'a8csp_atlantis_autoupdate_plugin_pairs', $pairs );
+			wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 0 ) );
+		}
+	}
+
+	/**
+	 * With every pair level, the catch-up neither checks for updates nor schedules another attempt.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function paired_catch_up_stops_once_the_pair_is_level( IntegrationTester $i ): void {
+		$catch_up = new PairedCatchUp();
+		$requests = 0;
+		$count    = function () use ( &$requests ) {
+			++$requests;
+			return new WP_Error( 'http_request_blocked', 'Blocked in tests.' );
+		};
+
+		add_filter( 'pre_http_request', $count );
+
+		try {
+			$this->with_fake_pair(
+				'5.47.0',
+				'5.47.1',
+				true,
+				function () use ( $catch_up ) {
+					$catch_up->run( 0 );
+				}
+			);
+
+			Assert::assertSame( 0, $requests );
+			Assert::assertFalse( wp_next_scheduled( PairedCatchUp::HOOK, array( 1 ) ) );
+		} finally {
+			remove_filter( 'pre_http_request', $count );
+			wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 1 ) );
+		}
+	}
+
+	/**
 	 * A failed settings fetch negative-caches the fail-safe default instead of refetching on every request.
 	 *
 	 * @param IntegrationTester $i Tester instance.
@@ -937,6 +1154,52 @@ class AutoupdatesTestCest {
 		$user = new WP_User( $user_id );
 		$user->set_role( 'administrator' );
 		wp_set_current_user( $user_id );
+	}
+
+	/**
+	 * Run a test with a fake pair of plugins installed, at the given versions, and the free one active.
+	 *
+	 * @param string   $version         Version of the free plugin.
+	 * @param string   $partner_version Version of the premium plugin.
+	 * @param bool     $partner_active  Whether the premium plugin is active too.
+	 * @param callable $test            The test.
+	 *
+	 * @return void
+	 */
+	private function with_fake_pair( string $version, string $partner_version, bool $partner_active, callable $test ): void {
+		$pairs  = function () {
+			return array( array( self::PAIRED_FREE, self::PAIRED_PREMIUM ) );
+		};
+		$active = function () use ( $partner_active ) {
+			return $partner_active ? array( self::PAIRED_FREE, self::PAIRED_PREMIUM ) : array( self::PAIRED_FREE );
+		};
+
+		add_filter( 'a8csp_atlantis_autoupdate_plugin_pairs', $pairs );
+		add_filter( 'pre_option_active_plugins', $active );
+		wp_cache_set(
+			'plugins',
+			array(
+				'' => array(
+					self::PAIRED_FREE    => array(
+						'Name'    => 'Example',
+						'Version' => $version,
+					),
+					self::PAIRED_PREMIUM => array(
+						'Name'    => 'Example Premium',
+						'Version' => $partner_version,
+					),
+				),
+			),
+			'plugins'
+		);
+
+		try {
+			$test();
+		} finally {
+			remove_filter( 'a8csp_atlantis_autoupdate_plugin_pairs', $pairs );
+			remove_filter( 'pre_option_active_plugins', $active );
+			wp_cache_delete( 'plugins', 'plugins' );
+		}
 	}
 
 	/**

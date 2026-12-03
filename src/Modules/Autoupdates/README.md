@@ -14,6 +14,25 @@ This plugin filters the core `auto_update_plugin` functionality to always run au
 
 By default, the plugin always returns `true` for autoupdates Mon-Thu 6am-7pm Eastern, and Fri 6am-3pm Eastern. The 13 hour days are because the cron event which checks for autoupdates only runs every 12 hours, and so if the window isn't more than 12 hours at least once during the week, we run the risk of missing updates completely.
 
+### Paired plugins
+
+Some premium add-ons switch themselves off whenever their major.minor version stops matching the free plugin's. MailPoet Premium does this, and every automation step it provides then fails. MailPoet only offers the Premium version that matches the installed MailPoet, so Premium can only update after MailPoet has.
+
+The module treats such plugins as a pair:
+
+- An update that brings one plugin of a pair back to its partner's major.minor is a repair. It skips the release delay and the update window. Centralized `disable_all` and `disabled_plugins` still apply.
+- A minute after one plugin of a pair updates, or after any plugin is installed from a zip, a single cron event (`a8csp_atlantis_paired_plugin_catch_up`) re-checks for updates and runs the automatic updater. That check has to happen in a later request, because the one that follows an update still has the old code loaded. While the pair stays mismatched, it retries every 15 minutes, up to 8 attempts.
+- The status endpoint reports active pairs that don't match under `modules.autoupdates.mismatched_pairs`.
+
+MailPoet and MailPoet Premium are paired by default. Add pairs with the `a8csp_atlantis_autoupdate_plugin_pairs` filter:
+
+```
+add_filter( 'a8csp_atlantis_autoupdate_plugin_pairs', function ( $pairs ) {
+	$pairs[] = array( 'example/example.php', 'example-premium/example-premium.php' );
+	return $pairs;
+} );
+```
+
 ### Centralized settings
 
 The module ships with no centralized settings endpoint. Without one it makes no remote request and runs on its local rules alone: the update windows, the release delay, the holiday windows and the per-plugin toggles.
