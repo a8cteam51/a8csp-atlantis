@@ -98,6 +98,7 @@ class StatusControllerTestCest {
 			Assert::assertArrayNotHasKey( 'fail_closed', $modules['autoupdates'] );
 			Assert::assertArrayNotHasKey( 'last_success', $modules['autoupdates'] );
 			Assert::assertArrayNotHasKey( 'seconds_since_success', $modules['autoupdates'] );
+			Assert::assertSame( array(), $modules['autoupdates']['mismatched_pairs'], 'A broken pair is reported with the module switched off too.' );
 
 			update_option( $option_key, array( 'enabled' => '1' ) );
 

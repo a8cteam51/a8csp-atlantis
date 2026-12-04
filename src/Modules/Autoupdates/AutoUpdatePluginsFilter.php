@@ -98,6 +98,9 @@ class AutoUpdatePluginsFilter extends AbstractModule {
 	 * @version 1.0.0
 	 */
 	protected function initialize(): void {
+		// Registered before the context check: Jetpack and WP.com update plugins over the REST API.
+		( new PairedCatchUp() )->initialize();
+
 		// Autoupdate hooks only fire in admin or during cron/CLI update runs — skip front-end requests entirely.
 		if ( ! $this->is_autoupdate_context() ) {
 			return;
@@ -537,6 +540,11 @@ class AutoUpdatePluginsFilter extends AbstractModule {
 			return $update;
 		}
 
+		// no delay for an update that brings a paired plugin level with its partner: until it runs, the pair is broken
+		if ( $this->is_paired_catch_up( $item ) ) {
+			return $update;
+		}
+
 		// no delay if site is a canary site
 		$site_url = wp_parse_url( home_url(), PHP_URL_HOST );
 		if ( isset( $this->settings->canary_sites ) && in_array( $site_url, $this->settings->canary_sites, true ) ) {
@@ -593,6 +601,11 @@ class AutoUpdatePluginsFilter extends AbstractModule {
 	public function filter_auto_update_specific_times( $update, $item ): bool {
 		if ( $this->is_filter_disabled_for_plugin( $item ) ) {
 			return (bool) $update;
+		}
+
+		// A paired plugin catching up with its partner is a repair, so it does not wait for the window either.
+		if ( $this->is_paired_catch_up( $item ) ) {
+			return true;
 		}
 
 		if ( $this->is_within_holiday_window() ) {
@@ -915,5 +928,20 @@ class AutoUpdatePluginsFilter extends AbstractModule {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Determine whether a plugin update brings a paired plugin level with its partner again.
+	 *
+	 * @param object $item The plugin update object.
+	 *
+	 * @return bool
+	 */
+	private function is_paired_catch_up( $item ): bool {
+		if ( ! is_object( $item ) || empty( $item->plugin ) || ! is_string( $item->plugin ) || empty( $item->new_version ) ) {
+			return false;
+		}
+
+		return PluginPairs::is_catch_up( $item->plugin, (string) $item->new_version );
 	}
 }
