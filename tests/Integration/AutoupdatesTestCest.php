@@ -683,6 +683,28 @@ class AutoupdatesTestCest {
 			);
 			Assert::assertIsInt( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
 
+			// The automatic updater upgrades one plugin at a time, which reports `plugin`, not `plugins`.
+			wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 0 ) );
+			$catch_up->maybe_schedule_after_upgrade(
+				(object) array(),
+				array(
+					'action' => 'update',
+					'type'   => 'plugin',
+					'plugin' => 'akismet/akismet.php',
+				)
+			);
+			Assert::assertFalse( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
+
+			$catch_up->maybe_schedule_after_upgrade(
+				(object) array(),
+				array(
+					'action' => 'update',
+					'type'   => 'plugin',
+					'plugin' => self::PAIRED_FREE,
+				)
+			);
+			Assert::assertIsInt( wp_next_scheduled( PairedCatchUp::HOOK, array( 0 ) ) );
+
 			wp_clear_scheduled_hook( PairedCatchUp::HOOK, array( 0 ) );
 			$catch_up->maybe_schedule_after_upgrade(
 				(object) array(),

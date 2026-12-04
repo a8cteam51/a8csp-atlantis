@@ -104,11 +104,17 @@ class PairedCatchUp {
 	 * @return bool
 	 */
 	private function updated_a_paired_plugin( array $options ): bool {
-		if ( 'update' !== ( $options['action'] ?? '' ) || ! isset( $options['plugins'] ) || ! is_array( $options['plugins'] ) ) {
+		if ( 'update' !== ( $options['action'] ?? '' ) ) {
 			return false;
 		}
 
-		foreach ( $options['plugins'] as $plugin_file ) {
+		// Bulk upgrades report `plugins`; single upgrades, which is how the automatic updater runs, report `plugin`.
+		$plugin_files = $options['plugins'] ?? array( $options['plugin'] ?? null );
+		if ( ! is_array( $plugin_files ) ) {
+			return false;
+		}
+
+		foreach ( $plugin_files as $plugin_file ) {
 			if ( is_string( $plugin_file ) && null !== PluginPairs::get_partner( $plugin_file ) ) {
 				return true;
 			}
