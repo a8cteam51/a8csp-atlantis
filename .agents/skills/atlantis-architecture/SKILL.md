@@ -28,13 +28,15 @@ Atlantis modules follow `AbstractModule`:
 - `is_active()` reads `a8csp_module_{slug}` settings (`enabled` flag).
 - `maybe_initialize()` returns early if module is disabled.
 - `initialize()` registers module runtime hooks only when active.
-- Default module setting is created via `maybe_set_default_settings()`.
+- Default module setting is created via `maybe_set_default_settings()`. Modules default to enabled; `user-watcher` overrides this to default to off.
 
 Current module registry:
 - `messages`
 - `colophon`
 - `tracking`
 - `autoupdates`
+- `bot-protection`
+- `user-watcher`
 
 ## Settings Model
 

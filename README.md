@@ -55,9 +55,9 @@ Plugin metadata from `a8csp-atlantis.php`:
 - `functions.php` loads global helper wrappers from `includes/`.
 - `src/` contains the PSR-4 plugin classes, module registry, settings UI,
   encryption component, REST controller, and WP-CLI commands.
-- `src/Modules/` contains the Messages, Autoupdates, Tracking, Colophon, and Bot
-  Protection modules. Each module has a nested README with more detailed
-  behavior notes.
+- `src/Modules/` contains the Messages, Autoupdates, Tracking, Colophon, Bot
+  Protection, and User Watcher modules. Each module has a nested README with
+  more detailed behavior notes.
 - `models/` contains the DB-backed message model and query/list-table support.
 - `templates/` contains admin templates, including the message form.
 - `assets/js/src/` and `assets/css/src/` are the editable JS and SCSS sources.
@@ -169,6 +169,27 @@ must stay clear is set to `off` explicitly.
 
 More detail: `src/Modules/BotProtection/README.md`.
 
+### User Watcher
+
+The User Watcher module keeps a detailed audit log of everything one chosen user
+account does on the site. It is meant for an account that is handed to an
+automated agent. It is the one module that is **off by default**, and it cannot
+be enabled until a user has been chosen under `Atlantis > Modules`.
+
+While it is on, each request the account makes is recorded with its URL, method,
+status, IP address and what was submitted, along with every change made during
+it: options (with the value before and after), posts, meta, terms, comments,
+users, plugins, themes, uploads, emails, exports and Abilities API calls.
+Values whose names look like secrets are replaced with `[redacted]`, and long
+values are cut down. Requests by anybody else are not recorded.
+
+The log is stored in the `{$wpdb->prefix}a8csp_atlantis_user_watcher_log` table,
+which is created on the first request after the module is enabled with a user.
+Nothing is sent anywhere. Entries are kept for 90 days by default and are read
+from `Atlantis > User Watcher` or with `wp atlantis module user-watcher log`.
+
+More detail: `src/Modules/UserWatcher/README.md`.
+
 ## Managed Sites
 
 A managed site is one the Special Projects team runs. Atlantis reads that from
@@ -234,7 +255,10 @@ GET /wp-json/a8csp-atlantis/v1/status
 The payload includes the plugin version, whether the site is managed, registered
 module states, and the stored message count when the Messages table exists. The
 Autoupdates entry reports whether a centralized settings endpoint is configured
-(never the URL itself) and whether the site is currently failing closed.
+(never the URL itself) and whether the site is currently failing closed. The
+User Watcher entry reports whether it is recording and roughly how large its log
+table is (`table_rows`, `table_bytes`), never who is watched or what was
+recorded.
 
 A force-update-check REST endpoint, also gated on `manage_options`, lets fleet
 tooling make the site re-detect a just-published plugin
@@ -263,6 +287,10 @@ wp atlantis message list
 wp atlantis message get <id>
 wp atlantis module bot-protection status
 wp atlantis module bot-protection set <inherit|off>
+wp atlantis module user-watcher status
+wp atlantis module user-watcher set-user <user>
+wp atlantis module user-watcher log
+wp atlantis module user-watcher clear
 wp atlantis site status
 wp atlantis site managed <on|off>
 wp atlantis site settings-url <url>

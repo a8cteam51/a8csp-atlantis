@@ -140,6 +140,24 @@ class StatusControllerTestCest {
 	}
 
 	/**
+	 * The User Watcher entry says whether it is recording and how large its log is, and nothing
+	 * about who is watched.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function reports_user_watcher_state( IntegrationTester $i ): void {
+		$entry = $this->get_payload()['modules']['user-watcher'];
+
+		Assert::assertFalse( $entry['enabled'], 'The module is off unless somebody turns it on.' );
+		Assert::assertFalse( $entry['recording'] );
+		Assert::assertIsInt( $entry['table_rows'] );
+		Assert::assertIsInt( $entry['table_bytes'] );
+		Assert::assertArrayNotHasKey( 'user_id', $entry );
+	}
+
+	/**
 	 * Returns the `modules` section of the status payload.
 	 *
 	 * @return array

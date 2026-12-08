@@ -13,6 +13,7 @@ This file provides AI coding assistants with the context they need to work effec
 - Colophon utilities (credits action + shortcodes).
 - Force Update Check (on-demand plugin update-check refresh, exposed as a REST endpoint for fleet tooling).
 - WP Cloud Bot Protection control (per-site enforcement of the `wpcloud_bot_protection_enable` filter).
+- User Watcher (an audit log of everything one chosen user account does; off by default).
 
 **Text domain:** `a8csp-atlantis`  
 **Namespace:** `A8C\SpecialProjects\Atlantis\`  
@@ -58,6 +59,7 @@ a8csp-atlantis/
 │       ├── Messages/
 │       ├── Autoupdates/
 │       ├── BotProtection/
+│       ├── UserWatcher/
 │       ├── Tracking/
 │       └── Colophon/
 │
@@ -79,6 +81,20 @@ All modules extend `AbstractModule`:
 - settings key generation via `a8csp_atlantis_generate_module_settings_key()`
 - active/disabled checks in `is_active()` and `is_disabled()`
 - runtime hook registration only in `initialize()` after `maybe_initialize()` gates
+
+### User Watcher
+
+`src/Modules/UserWatcher/` records what one chosen user does. Things to keep true when changing it:
+
+- It is the only module that defaults to off (`maybe_set_default_settings()` is overridden), and it cannot be enabled without a user.
+- Requests by anyone else must stay cheap: `Recorder` registers a few hooks, and the `Listeners/` are only registered once the watched user is the current user. Do not load the user, or query the log table, on every request.
+- Every value that comes from a request, an option, meta or content goes through `Sanitizer::value()` before it is stored, with the name it is stored under, so that secrets are redacted and large values are capped. Never store a password or a request body that cannot be checked key by key.
+- Entries are written at the end of the request, or mid-request once enough have built up; `LogTable::insert_rows()` restores the `$wpdb` state other code may be about to read.
+- Listeners are called through `Recorder::guard()`, which coerces arguments the way WordPress does. Core passes many IDs as numeric strings, so never call a listener directly from a strict-types file.
+- Anything anybody can trigger without being the watched user (a failed login, a password reset) must stay small and limited in number, and must not record that person's request.
+- Old entries are deleted by the daily `a8csp_atlantis_user_watcher_prune` event, in batches, whether or not the module is on. Do not delete or count rows inside a request by the watched user.
+- The watched account cannot change the module's settings or empty the log while the module is on. Any new way of doing either must check `UserWatcher::is_locked()` and call `UserWatcher::refuse()`, which has the attempt recorded.
+- The log stays on the site. Nothing in the module may send it anywhere. The status REST payload reports only `recording` and the size of the log table.
 
 ### Managed Sites
 
