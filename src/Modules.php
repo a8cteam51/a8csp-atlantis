@@ -8,6 +8,7 @@ use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\AutoUpdatePluginsFilter;
 use A8C\SpecialProjects\Atlantis\Modules\AbstractModule;
 use A8C\SpecialProjects\Atlantis\Modules\BotProtection\BotProtection;
 use A8C\SpecialProjects\Atlantis\Modules\Messages\Messages;
+use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\UserWatcher;
 
 
 defined( 'ABSPATH' ) || exit;
@@ -62,6 +63,7 @@ class Modules {
 		$this->try_initialize_module( 'tracking', static fn() => new Tracking() );
 		$this->try_initialize_module( 'autoupdates', static fn() => new AutoUpdatePluginsFilter() );
 		$this->try_initialize_module( 'bot-protection', static fn() => new BotProtection() );
+		$this->try_initialize_module( 'user-watcher', static fn() => new UserWatcher() );
 	}
 
 	/**
