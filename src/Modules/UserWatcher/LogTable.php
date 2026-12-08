@@ -53,6 +53,38 @@ class LogTable {
 	 */
 	private const ROWS_PER_INSERT = 20;
 
+	/**
+	 * The most rows deleted by one DELETE statement, so that no single statement holds locks on
+	 * the table for long.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const ROWS_PER_DELETE = 2000;
+
+	/**
+	 * How long a query for the log screen or the `log` command may run, in milliseconds. MySQL
+	 * honours it; MariaDB reads it as a comment.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const READ_TIME_LIMIT = 15000;
+
+	/**
+	 * Whether a write has failed during this request. Nothing more is written once one has.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var bool
+	 */
+	private static bool $failed = false;
+
 	// endregion
 
 	// region METHODS
@@ -72,13 +104,16 @@ class LogTable {
 	/**
 	 * Checks whether the table has been created on this site, without querying for it.
 	 *
+	 * The schema version is an autoloaded option, so on a site that has never used the module
+	 * this is a look in memory, not a query for an option that does not exist.
+	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
 	 * @return  bool
 	 */
 	public static function is_installed(): bool {
-		return '' !== (string) get_option( self::SCHEMA_VERSION_OPTION, '' );
+		return array_key_exists( self::SCHEMA_VERSION_OPTION, wp_load_alloptions() );
 	}
 
 	/**
@@ -90,7 +125,7 @@ class LogTable {
 	 * @return  void
 	 */
 	public static function maybe_create_table(): void {
-		if ( self::SCHEMA_VERSION === get_option( self::SCHEMA_VERSION_OPTION, '' ) ) {
+		if ( self::SCHEMA_VERSION === ( wp_load_alloptions()[ self::SCHEMA_VERSION_OPTION ] ?? '' ) ) {
 			return;
 		}
 
@@ -119,7 +154,11 @@ class LogTable {
 			) $charset_collate;"
 		);
 
-		update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION );
+		// Only a table that is really there counts as installed; otherwise this runs again.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( $table_name === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table_name ) ) ) ) {
+			update_option( self::SCHEMA_VERSION_OPTION, self::SCHEMA_VERSION, true );
+		}
 	}
 
 	/**
@@ -139,12 +178,20 @@ class LogTable {
 	public static function insert_rows( string $table_name, array $rows ): void {
 		global $wpdb;
 
+		if ( self::$failed ) {
+			return;
+		}
+
 		$insert_id     = $wpdb->insert_id;
 		$rows_affected = $wpdb->rows_affected;
 		$num_rows      = $wpdb->num_rows;
 		$last_error    = $wpdb->last_error;
 		$last_query    = $wpdb->last_query;
 		$last_result   = $wpdb->last_result;
+
+		// A failed write must not put the rows, which are the log itself, into the PHP error log
+		// or onto the page, which is what `$wpdb` does with a failed query when left to itself.
+		$suppressed = $wpdb->suppress_errors( true );
 
 		foreach ( array_chunk( $rows, self::ROWS_PER_INSERT ) as $chunk ) {
 			$values = array( $table_name );
@@ -155,8 +202,14 @@ class LogTable {
 			$placeholders = implode( ', ', array_fill( 0, count( $chunk ), '(%s, %d, %s, %s, %s, %s, %s)' ) );
 
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $placeholders holds only placeholders.
-			$wpdb->query( $wpdb->prepare( "INSERT INTO %i (request_id, user_id, event, object_type, object_id, data, created_at) VALUES $placeholders", $values ) );
+			if ( false === $wpdb->query( $wpdb->prepare( "INSERT INTO %i (request_id, user_id, event, object_type, object_id, data, created_at) VALUES $placeholders", $values ) ) ) {
+				self::$failed = true;
+				error_log( '[A8CSP Atlantis] User Watcher could not write to its log table, so entries from this request are lost: ' . $wpdb->last_error ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+				break;
+			}
 		}
+
+		$wpdb->suppress_errors( $suppressed );
 
 		$wpdb->insert_id     = $insert_id;
 		$wpdb->rows_affected = $rows_affected;
@@ -203,20 +256,22 @@ class LogTable {
 
 		$search = (string) ( $args['search'] ?? '' );
 		if ( '' !== $search ) {
-			$like     = '%' . $wpdb->esc_like( $search ) . '%';
+			// The data is stored as JSON, in which quotes, backslashes and characters outside
+			// ASCII are written as escapes, so it is searched for the escaped form of the text.
 			$where   .= ' AND ( object_id LIKE %s OR data LIKE %s )';
-			$values[] = $like;
-			$values[] = $like;
+			$values[] = '%' . $wpdb->esc_like( $search ) . '%';
+			$values[] = '%' . $wpdb->esc_like( substr( (string) wp_json_encode( $search, JSON_UNESCAPED_SLASHES ), 1, -1 ) ) . '%';
 		}
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $where holds only placeholders.
-		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE $where", $values ) );
+		$limit = sprintf( '/*+ MAX_EXECUTION_TIME(%d) */', self::READ_TIME_LIMIT );
+		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT $limit COUNT(*) FROM %i WHERE $where", $values ) );
 
-		$per_page = max( 1, (int) ( $args['per_page'] ?? 50 ) );
+		$per_page = min( 1000, max( 1, (int) ( $args['per_page'] ?? 50 ) ) );
 		$values[] = $per_page;
 		$values[] = ( max( 1, (int) ( $args['page'] ?? 1 ) ) - 1 ) * $per_page;
 
-		$items = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM %i WHERE $where ORDER BY id DESC LIMIT %d OFFSET %d", $values ), ARRAY_A );
+		$items = $wpdb->get_results( $wpdb->prepare( "SELECT $limit * FROM %i WHERE $where ORDER BY id DESC LIMIT %d OFFSET %d", $values ), ARRAY_A );
 		// phpcs:enable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
 
 		return array(
@@ -228,24 +283,75 @@ class LogTable {
 	/**
 	 * Deletes entries older than a number of days. Zero days deletes every entry.
 	 *
+	 * Entries are deleted a batch at a time, so that no single statement holds locks on the table
+	 * for long, until none are left or the time allowed has run out.
+	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
-	 * @param   int $days The age, in days, beyond which entries are deleted.
+	 * @param   int   $days    The age, in days, beyond which entries are deleted.
+	 * @param   float $seconds How long the deleting may go on for. Zero means until it is done.
 	 *
 	 * @return  int The number of entries deleted.
 	 */
-	public static function delete_older_than( int $days ): int {
+	public static function delete_older_than( int $days, float $seconds = 0.0 ): int {
 		global $wpdb;
 
 		if ( ! self::is_installed() ) {
 			return 0;
 		}
 
-		$cutoff = gmdate( 'Y-m-d H:i:s', time() - ( max( 0, $days ) * DAY_IN_SECONDS ) );
+		$cutoff  = gmdate( 'Y-m-d H:i:s', time() - ( max( 0, $days ) * DAY_IN_SECONDS ) );
+		$started = microtime( true );
+		$deleted = 0;
+
+		do {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$batch    = (int) $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at <= %s ORDER BY id LIMIT %d', self::get_table_name(), $cutoff, self::ROWS_PER_DELETE ) );
+			$deleted += $batch;
+		} while ( self::ROWS_PER_DELETE === $batch && ( 0.0 === $seconds || microtime( true ) - $started < $seconds ) );
+
+		return $deleted;
+	}
+
+	/**
+	 * Counts the entries of one kind written in the last while.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string $event   The event.
+	 * @param   int    $seconds How far back to look.
+	 *
+	 * @return  int
+	 */
+	public static function count_recent( string $event, int $seconds ): int {
+		global $wpdb;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		return (int) $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at <= %s', self::get_table_name(), $cutoff ) );
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE event = %s AND created_at > %s', self::get_table_name(), $event, gmdate( 'Y-m-d H:i:s', time() - $seconds ) ) );
+	}
+
+	/**
+	 * Returns roughly how many entries the table holds and how much space it takes, as the
+	 * database estimates them, without counting the rows.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  array{rows: int, bytes: int}
+	 */
+	public static function get_size(): array {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$status = self::is_installed() ? $wpdb->get_row( $wpdb->prepare( 'SHOW TABLE STATUS LIKE %s', $wpdb->esc_like( self::get_table_name() ) ), ARRAY_A ) : null;
+		$status = is_array( $status ) ? $status : array();
+
+		return array(
+			'rows'  => (int) ( $status['Rows'] ?? 0 ),
+			'bytes' => (int) ( $status['Data_length'] ?? 0 ) + (int) ( $status['Index_length'] ?? 0 ),
+		);
 	}
 
 	// endregion

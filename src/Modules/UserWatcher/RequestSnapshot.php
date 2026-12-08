@@ -23,6 +23,16 @@ final class RequestSnapshot {
 	 */
 	private const MAX_BODY_BYTES = 262144;
 
+	/**
+	 * The most of a URL, referring path or user agent that is stored, in bytes.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_HEADER_BYTES = 1024;
+
 	// endregion
 
 	// region METHODS
@@ -55,12 +65,10 @@ final class RequestSnapshot {
 		$request = array(
 			'type'        => $type,
 			'method'      => (string) wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ),
-			'url'         => ( is_ssl() ? 'https://' : 'http://' ) . (string) wp_unslash( $_SERVER['HTTP_HOST'] ?? '' ) . $path,
+			'url'         => Sanitizer::cut( ( is_ssl() ? 'https://' : 'http://' ) . (string) wp_unslash( $_SERVER['HTTP_HOST'] ?? '' ) . $path, self::MAX_HEADER_BYTES ),
 			'query'       => Sanitizer::value( $query ),
 			'status'      => (int) http_response_code(),
-			'ip'          => (string) wp_unslash( $_SERVER['REMOTE_ADDR'] ?? '' ),
-			'user_agent'  => Sanitizer::value( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ?? '' ) ),
-			'referer'     => (string) wp_parse_url( (string) wp_unslash( $_SERVER['HTTP_REFERER'] ?? '' ), PHP_URL_PATH ),
+			'referer'     => Sanitizer::cut( (string) wp_parse_url( (string) wp_unslash( $_SERVER['HTTP_REFERER'] ?? '' ), PHP_URL_PATH ), self::MAX_HEADER_BYTES ),
 			'auth'        => $auth,
 			'body'        => self::get_request_body(),
 			'files'       => array_keys( $_FILES ),
@@ -69,7 +77,58 @@ final class RequestSnapshot {
 		);
 		// phpcs:enable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput
 
-		return array_filter( $request, static fn( mixed $value ): bool => '' !== $value && array() !== $value );
+		return array_filter( $request + self::capture_origin(), static fn( mixed $value ): bool => '' !== $value && array() !== $value );
+	}
+
+	/**
+	 * Says where the current request came from: the IP address and the user agent.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  array{ip: string, user_agent: string}
+	 */
+	public static function capture_origin(): array {
+		// phpcs:disable WordPress.Security.ValidatedSanitizedInput -- Read for the record only, and cut to length.
+		return array(
+			'ip'         => Sanitizer::cut( (string) wp_unslash( $_SERVER['REMOTE_ADDR'] ?? '' ), 64 ),
+			'user_agent' => Sanitizer::cut( (string) wp_unslash( $_SERVER['HTTP_USER_AGENT'] ?? '' ), self::MAX_HEADER_BYTES ),
+		);
+		// phpcs:enable WordPress.Security.ValidatedSanitizedInput
+	}
+
+	/**
+	 * Describes a request made by somebody else, during which the watched user was made the
+	 * current user for a while. What that person sent, and where from, is theirs and is left out.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   int $events The number of entries recorded during the request.
+	 *
+	 * @return  array<string, mixed>
+	 */
+	public static function capture_for_another_user( int $events ): array {
+		return array(
+			'type'         => self::get_request_type(),
+			'made_by_user' => get_current_user_id(),
+			'note'         => 'The watched user was made the current user for part of a request made by somebody else.',
+			'events'       => $events,
+		);
+	}
+
+	/**
+	 * Checks whether the request is one a browser makes on its own while a wp-admin screen is
+	 * left open. Such a request is only worth recording if it changed something.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  bool
+	 */
+	public static function is_background_noise(): bool {
+		// phpcs:ignore WordPress.Security.NonceVerification -- Read to recognise the request only.
+		return wp_doing_ajax() && 'heartbeat' === ( $_POST['action'] ?? '' );
 	}
 
 	/**
@@ -94,7 +153,9 @@ final class RequestSnapshot {
 	}
 
 	/**
-	 * Returns the WP-CLI command line, with the values of secret-looking flags hidden.
+	 * Returns the WP-CLI command line with the secrets that can be recognised hidden: the value
+	 * of a secret-looking flag, and whatever follows a secret-looking name, as in
+	 * `wp option update some_api_key <value>`. Code passed to `wp eval` cannot be checked.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -102,14 +163,22 @@ final class RequestSnapshot {
 	 * @return  string
 	 */
 	private static function get_cli_command(): string {
-		$arguments = array_slice( (array) ( $GLOBALS['argv'] ?? array() ), 1 );
+		$arguments = array_map( 'strval', array_slice( (array) ( $GLOBALS['argv'] ?? array() ), 1 ) );
+		$hide      = false;
 
 		foreach ( $arguments as $index => $argument ) {
-			$flag = explode( '=', (string) $argument, 2 );
-			if ( 2 === count( $flag ) && Sanitizer::is_sensitive_key( $flag[0] ) ) {
-				$arguments[ $index ] = $flag[0] . '=' . Sanitizer::REDACTED;
+			if ( str_starts_with( $argument, '--' ) ) {
+				$flag                = explode( '=', $argument, 2 );
+				$arguments[ $index ] = 2 === count( $flag ) && Sanitizer::is_sensitive_key( $flag[0] ) ? $flag[0] . '=' . Sanitizer::REDACTED : $argument;
+				continue;
 			}
+
+			$arguments[ $index ] = $hide ? Sanitizer::REDACTED : $argument;
+			$hide                = $hide || Sanitizer::is_sensitive_key( $argument );
 		}
+
+		// Each argument is checked on its own, so that JSON passed as one is looked inside.
+		$arguments = array_map( static fn( mixed $argument ): string => is_string( $argument ) ? $argument : '[long argument]', (array) Sanitizer::value( $arguments ) );
 
 		return implode( ' ', $arguments );
 	}

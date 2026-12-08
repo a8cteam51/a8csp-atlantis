@@ -180,8 +180,8 @@ While it is on, each request the account makes is recorded with its URL, method,
 status, IP address and what was submitted, along with every change made during
 it: options (with the value before and after), posts, meta, terms, comments,
 users, plugins, themes, uploads, emails, exports and Abilities API calls.
-Passwords and values whose names look like secrets are never stored. Requests by
-anybody else are not recorded.
+Values whose names look like secrets are replaced with `[redacted]`, and long
+values are cut down. Requests by anybody else are not recorded.
 
 The log is stored in the `{$wpdb->prefix}a8csp_atlantis_user_watcher_log` table,
 which is created when the module is first enabled. Nothing is sent anywhere.

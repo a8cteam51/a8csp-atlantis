@@ -58,10 +58,10 @@ class Meta extends AbstractListener {
 	 */
 	public function register(): void {
 		foreach ( self::META_TYPES as $type ) {
-			$this->listen( "added_{$type}_meta", fn( $meta_id, $object_id, $key, $value ) => $this->changed( 'meta.added', $type, (int) $object_id, (string) $key, array( 'new' => Sanitizer::value( $value, (string) $key ) ) ), 4 );
+			$this->listen( "added_{$type}_meta", fn( $meta_id, $object_id, $key, $value ) => $this->added( $type, (int) $object_id, (string) $key, $value ), 4 );
 			$this->listen( "update_{$type}_meta", fn( $meta_id, $object_id, $key ) => $this->remember( $type, (int) $object_id, (string) $key ), 3 );
 			$this->listen( "updated_{$type}_meta", fn( $meta_id, $object_id, $key, $value ) => $this->changed( 'meta.updated', $type, (int) $object_id, (string) $key, array( 'new' => Sanitizer::value( $value, (string) $key ) ) ), 4 );
-			$this->listen( "delete_{$type}_meta", fn( $meta_ids, $object_id, $key ) => $this->remember( $type, (int) $object_id, (string) $key ), 3 );
+			$this->listen( "delete_{$type}_meta", fn( $meta_ids, $object_id, $key, $value ) => $this->remember( $type, (int) $object_id, (string) $key, $value ), 4 );
 			$this->listen( "deleted_{$type}_meta", fn( $meta_ids, $object_id, $key ) => $this->changed( 'meta.deleted', $type, (int) $object_id, (string) $key ), 3 );
 		}
 	}
@@ -79,11 +79,19 @@ class Meta extends AbstractListener {
 	 * @param   string $type      The kind of object the meta belongs to.
 	 * @param   int    $object_id The ID of the object. Zero when meta is deleted from every object at once.
 	 * @param   string $key       The meta key.
+	 * @param   mixed  $only      The one value being deleted, when only the rows holding it are.
 	 *
 	 * @return  void
 	 */
-	private function remember( string $type, int $object_id, string $key ): void {
+	private function remember( string $type, int $object_id, string $key, mixed $only = '' ): void {
+		// What was kept for a change that then did not happen must not be reported with this one.
+		unset( $this->before[ "$type:$object_id:$key" ] );
+
 		if ( 0 === $object_id || in_array( $key, self::IGNORED_KEYS, true ) || ! $this->recorder->is_watching() ) {
+			return;
+		}
+		if ( ! in_array( $only, array( '', null, false ), true ) ) {
+			$this->before[ "$type:$object_id:$key" ] = $only;
 			return;
 		}
 
@@ -91,6 +99,26 @@ class Meta extends AbstractListener {
 		if ( is_array( $values ) && array() !== $values ) {
 			$this->before[ "$type:$object_id:$key" ] = 1 === count( $values ) ? reset( $values ) : $values;
 		}
+	}
+
+	/**
+	 * Records meta being added. There was no value before, so one kept for a change that then
+	 * did not happen is dropped rather than reported.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string $type      The kind of object the meta belongs to.
+	 * @param   int    $object_id The ID of the object.
+	 * @param   string $key       The meta key.
+	 * @param   mixed  $value     The value added.
+	 *
+	 * @return  void
+	 */
+	private function added( string $type, int $object_id, string $key, mixed $value ): void {
+		unset( $this->before[ "$type:$object_id:$key" ] );
+
+		$this->changed( 'meta.added', $type, $object_id, $key, array( 'new' => Sanitizer::value( $value, $key ) ) );
 	}
 
 	/**

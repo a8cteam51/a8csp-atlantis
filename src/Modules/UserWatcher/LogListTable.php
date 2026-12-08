@@ -213,6 +213,7 @@ class LogListTable extends \WP_List_Table {
 			'mail.'     => __( 'Emails', 'a8csp-atlantis' ),
 			'export.'   => __( 'Exports', 'a8csp-atlantis' ),
 			'ability.'  => __( 'Abilities', 'a8csp-atlantis' ),
+			'watcher.'  => __( 'The watcher itself', 'a8csp-atlantis' ),
 		);
 	}
 
@@ -254,7 +255,7 @@ class LogListTable extends \WP_List_Table {
 	 */
 	private static function summarize_request( array $data ): string {
 		$query   = isset( $data['query'] ) && is_array( $data['query'] ) ? '?' . urldecode( http_build_query( $data['query'] ) ) : '';
-		$summary = trim( ( $data['method'] ?? '' ) . ' ' . ( $data['url'] ?? $data['command'] ?? '' ) . $query );
+		$summary = trim( ( $data['method'] ?? '' ) . ' ' . ( $data['url'] ?? $data['command'] ?? $data['note'] ?? '' ) . $query );
 
 		return isset( $data['status'] ) ? $summary . ' → ' . $data['status'] : $summary;
 	}

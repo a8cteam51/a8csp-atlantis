@@ -40,7 +40,6 @@ class Users extends AbstractListener {
 		$this->listen( 'user_register', $this->user_created( ... ) );
 		$this->listen( 'profile_update', $this->user_updated( ... ), 2 );
 		$this->listen( 'delete_user', $this->user_deleted( ... ), 3 );
-		$this->listen( 'after_password_reset', fn( \WP_User $user ) => $this->recorder->record( 'user.password_reset', 'user', $user->ID ) );
 
 		$this->listen( 'set_user_role', $this->role_set( ... ), 3 );
 		$this->listen( 'add_user_role', fn( $user_id, $role ) => $this->recorder->record( 'user.role_added', 'user', (int) $user_id, array( 'role' => (string) $role ) ), 2 );
@@ -102,9 +101,11 @@ class Users extends AbstractListener {
 
 		$changes = array();
 		foreach ( self::FIELDS as $field ) {
-			if ( $old_user->get( $field ) !== $user->get( $field ) ) {
+			// Core hands over the old email address with slashes added.
+			$old = 'user_email' === $field ? wp_unslash( $old_user->get( $field ) ) : $old_user->get( $field );
+			if ( $old !== $user->get( $field ) ) {
 				$changes[ $field ] = array(
-					'old' => Sanitizer::value( $old_user->get( $field ) ),
+					'old' => Sanitizer::value( $old ),
 					'new' => Sanitizer::value( $user->get( $field ) ),
 				);
 			}

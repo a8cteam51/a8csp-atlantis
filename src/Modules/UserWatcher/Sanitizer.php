@@ -24,8 +24,8 @@ final class Sanitizer {
 	public const REDACTED = '[redacted]';
 
 	/**
-	 * The largest JSON-encoded value stored whole, in bytes. Anything bigger is stored as a
-	 * preview of this length with the full length and a hash.
+	 * The most bytes of one piece of text that are stored. Anything longer is stored as a preview
+	 * of this length with the full length and a hash.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -35,6 +35,47 @@ final class Sanitizer {
 	public const MAX_BYTES = 16384;
 
 	/**
+	 * The most bytes of text stored for one value, counting everything inside it. Once they are
+	 * used up, the pieces of text that follow keep their length and hash but lose their preview.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_VALUE_BYTES = 65536;
+
+	/**
+	 * The most array items stored for one value, counting everything inside it.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_ITEMS = 500;
+
+	/**
+	 * How deep into a nested value the sanitizer goes.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_DEPTH = 12;
+
+	/**
+	 * The longest text that is checked for being JSON with secrets inside, in bytes.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_JSON_BYTES = 262144;
+
+	/**
 	 * Matches the names of options, meta keys, form fields and array keys whose values are secrets.
 	 *
 	 * @since   1.7.0
@@ -42,7 +83,28 @@ final class Sanitizer {
 	 *
 	 * @var string
 	 */
-	private const SENSITIVE_KEY_PATTERN = '/pass|pwd|secret|token|nonce|salt|authorization|cookie|auth[_-]?key|logged[_-]?in[_-]?key|api[_-]?key|private[_-]?key|consumer[_-]?key|license[_-]?key|credential|card[_-]?number|cvc|cvv/i';
+	private const SENSITIVE_KEY_PATTERN = '/pass|pwd|secret|token|nonce|salt|authorization|cookie|credential|signature|hmac|authcode|licen[cs]e|cvc|cvv|csc|(?:auth|logged[_-]?in|api|private|consumer|encryption|signing|access|activation|rp|confirm|reset)[_-]?key|(?:card|account)[_-]?number/i';
+
+	/**
+	 * The array keys that hold the name of a setting when it is sent as a name and a value side
+	 * by side, as custom fields and many settings screens do.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var string[]
+	 */
+	private const NAME_KEYS = array( 'key', 'name', 'id', 'option', 'option_name', 'meta_key', 'metakeyinput', 'metakeyselect' );
+
+	/**
+	 * The array keys that hold the value that goes with such a name.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var string[]
+	 */
+	private const VALUE_KEYS = array( 'value', 'option_value', 'meta_value', 'metavalue' );
 
 	// endregion
 
@@ -63,8 +125,11 @@ final class Sanitizer {
 	}
 
 	/**
-	 * Returns a value that is safe to store: secrets hidden, objects turned into arrays, and
-	 * anything too large replaced with a preview.
+	 * Returns a value that is safe to store: secrets hidden, objects turned into arrays, and long
+	 * text replaced with a preview.
+	 *
+	 * Each piece of text is cut on its own and every array key is kept, so that one large field
+	 * cannot push the others out of the record.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -78,52 +143,187 @@ final class Sanitizer {
 		if ( '' !== $key && self::is_sensitive_key( $key ) ) {
 			return self::REDACTED;
 		}
-		if ( null === $value || is_bool( $value ) || is_int( $value ) || is_float( $value ) ) {
-			return $value;
-		}
 
-		$json = wp_json_encode( $value );
-		if ( false === $json ) {
-			return '[' . gettype( $value ) . ' that could not be encoded]';
-		}
+		$bytes = self::MAX_VALUE_BYTES;
+		$items = self::MAX_ITEMS;
 
-		// Decoding gives plain arrays and valid UTF-8 whatever went in.
-		$value = self::redact( json_decode( $json, true ) );
-		if ( strlen( $json ) <= self::MAX_BYTES ) {
-			return $value;
-		}
-
-		// The preview is cut from the redacted copy so that it cannot leak a secret.
-		$redacted_json = (string) wp_json_encode( $value );
-
-		return array(
-			'truncated' => true,
-			'bytes'     => strlen( $redacted_json ),
-			'sha1'      => sha1( $redacted_json ),
-			'preview'   => mb_strcut( $redacted_json, 0, self::MAX_BYTES, 'UTF-8' ),
-		);
+		return self::clean( $value, 0, $bytes, $items );
 	}
 
 	/**
-	 * Hides the values of secret-looking keys anywhere inside an array.
+	 * Cuts text to a number of bytes without splitting a character.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
-	 * @param   mixed $value The decoded value.
+	 * @param   string $text  The text.
+	 * @param   int    $bytes The most bytes to keep.
+	 *
+	 * @return  string
+	 */
+	public static function cut( string $text, int $bytes ): string {
+		if ( strlen( $text ) <= $bytes ) {
+			return $text;
+		}
+
+		// Without the extension a character may be split; it is replaced when the entry is encoded.
+		return function_exists( 'mb_strcut' ) ? mb_strcut( $text, 0, $bytes, 'UTF-8' ) : substr( $text, 0, $bytes );
+	}
+
+	// endregion
+
+	// region HELPERS
+
+	/**
+	 * Makes one value, and everything inside it, safe to store.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   mixed $value The value.
+	 * @param   int   $depth How deeply nested the value is.
+	 * @param   int   $bytes The bytes of text that may still be stored. Reduced as they are used.
+	 * @param   int   $items The array items that may still be stored. Reduced as they are used.
 	 *
 	 * @return  mixed
 	 */
-	private static function redact( mixed $value ): mixed {
-		if ( ! is_array( $value ) ) {
-			return $value;
+	private static function clean( mixed $value, int $depth, int &$bytes, int &$items ): mixed {
+		if ( is_string( $value ) ) {
+			return self::clean_text( $value, $depth, $bytes, $items );
+		}
+		if ( is_object( $value ) ) {
+			$value = $value instanceof \JsonSerializable ? $value->jsonSerialize() : get_object_vars( $value );
+			$value = is_object( $value ) ? get_object_vars( $value ) : $value;
+		}
+		if ( is_array( $value ) ) {
+			return self::MAX_DEPTH <= $depth ? '[nested too deeply to store]' : self::clean_array( $value, $depth, $bytes, $items );
 		}
 
-		foreach ( $value as $key => $item ) {
-			$value[ $key ] = is_string( $key ) && self::is_sensitive_key( $key ) ? self::REDACTED : self::redact( $item );
+		return null === $value || is_scalar( $value ) ? $value : '[' . gettype( $value ) . ']';
+	}
+
+	/**
+	 * Makes an array safe to store, keeping every key until the limit on items is reached.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   array<int|string, mixed> $values The array.
+	 * @param   int                      $depth  How deeply nested the array is.
+	 * @param   int                      $bytes  The bytes of text that may still be stored. Reduced as they are used.
+	 * @param   int                      $items  The array items that may still be stored. Reduced as they are used.
+	 *
+	 * @return  array<int|string, mixed>
+	 */
+	private static function clean_array( array $values, int $depth, int &$bytes, int &$items ): array {
+		$clean = array();
+
+		foreach ( $values as $key => $item ) {
+			if ( 0 >= $items ) {
+				$clean['[items left out]'] = count( $values ) - count( $clean );
+				break;
+			}
+			--$items;
+
+			$key           = is_string( $key ) ? self::cut( $key, 191 ) : $key;
+			$clean[ $key ] = is_string( $key ) && self::is_sensitive_key( $key ) ? self::REDACTED : self::clean( $item, $depth + 1, $bytes, $items );
 		}
 
-		return $value;
+		return self::hide_named_values( $clean );
+	}
+
+	/**
+	 * Makes a piece of text safe to store.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string $text  The text.
+	 * @param   int    $depth How deeply nested the text is.
+	 * @param   int    $bytes The bytes of text that may still be stored. Reduced as they are used.
+	 * @param   int    $items The array items that may still be stored. Reduced as they are used.
+	 *
+	 * @return  string|array<string, mixed>
+	 */
+	private static function clean_text( string $text, int $depth, int &$bytes, int &$items ): string|array {
+		$length = strlen( $text );
+		$hash   = sha1( $text );
+
+		// JSON too long to look inside gets no preview, since a secret could be in it.
+		$looks_json = 1 === preg_match( '/^\s*[{\[]/', $text );
+		$checkable  = self::MAX_JSON_BYTES >= $length && self::MAX_DEPTH > $depth;
+		$text       = $looks_json && $checkable ? self::hide_in_json( $text, $depth, $items ) : $text;
+		$preview    = $looks_json && ! $checkable ? 0 : max( 0, min( self::MAX_BYTES, $bytes ) );
+
+		if ( strlen( $text ) <= $preview ) {
+			$bytes -= strlen( $text );
+
+			return $text;
+		}
+
+		$bytes -= $preview;
+
+		return array(
+			'truncated' => true,
+			'bytes'     => $length,
+			'sha1'      => $hash,
+		) + ( 0 < $preview ? array( 'preview' => self::cut( $text, $preview ) ) : array() );
+	}
+
+	/**
+	 * Hides the secrets inside text that is JSON. Settings are often sent or stored that way, and
+	 * a secret in it would otherwise be stored under a name nothing recognises.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string $text  The text, which may be JSON.
+	 * @param   int    $depth How deeply nested the text is.
+	 * @param   int    $items The array items that may still be stored. Reduced as they are used.
+	 *
+	 * @return  string The text as it was if nothing in it had to be hidden, or the JSON again without the secrets.
+	 */
+	private static function hide_in_json( string $text, int $depth, int &$items ): string {
+		$decoded = json_decode( $text, true );
+		if ( ! is_array( $decoded ) ) {
+			return $text;
+		}
+
+		$unlimited = PHP_INT_MAX;
+		$hidden    = self::clean( $decoded, $depth + 1, $unlimited, $items );
+
+		return $hidden === $decoded ? $text : (string) wp_json_encode( $hidden, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR );
+	}
+
+	/**
+	 * Hides values that sit beside a secret-looking name rather than under it: a custom field
+	 * sent as a `key` and a `value`, for instance, or the `key` of a password reset link.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   array<int|string, mixed> $values The array, already cleaned.
+	 *
+	 * @return  array<int|string, mixed>
+	 */
+	private static function hide_named_values( array $values ): array {
+		if ( isset( $values['key'], $values['login'] ) ) {
+			$values['key'] = self::REDACTED;
+		}
+
+		foreach ( self::NAME_KEYS as $name_key ) {
+			if ( ! isset( $values[ $name_key ] ) || ! is_string( $values[ $name_key ] ) || ! self::is_sensitive_key( $values[ $name_key ] ) ) {
+				continue;
+			}
+
+			foreach ( self::VALUE_KEYS as $value_key ) {
+				if ( array_key_exists( $value_key, $values ) ) {
+					$values[ $value_key ] = self::REDACTED;
+				}
+			}
+		}
+
+		return $values;
 	}
 
 	// endregion

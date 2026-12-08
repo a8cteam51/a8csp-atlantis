@@ -43,6 +43,16 @@ class UserWatcher extends AbstractModule {
 	 */
 	public const DEFAULT_RETENTION_DAYS = 90;
 
+	/**
+	 * The scheduled event that deletes old entries.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var string
+	 */
+	public const PRUNE_HOOK = 'a8csp_atlantis_user_watcher_prune';
+
 	// endregion
 
 	// region INHERITED METHODS
@@ -98,6 +108,10 @@ class UserWatcher extends AbstractModule {
 	public function maybe_initialize(): void {
 		( new LogScreen() )->initialize();
 
+		// Old entries are deleted by a scheduled event whether or not the module is still on, so
+		// that what was recorded does not outlive the time it was meant to be kept for.
+		add_action( self::PRUNE_HOOK, array( self::class, 'prune' ) );
+
 		parent::maybe_initialize();
 	}
 
@@ -117,9 +131,10 @@ class UserWatcher extends AbstractModule {
 			return;
 		}
 
-		add_action( 'init', array( LogTable::class, 'maybe_create_table' ) );
+		add_action( 'init', array( self::class, 'prepare_log' ) );
+		add_action( 'deleted_user', array( self::class, 'stop_watching_deleted_user' ) );
 
-		( new Recorder( $user_id, self::get_retention_days() ) )->initialize();
+		( new Recorder( $user_id ) )->initialize();
 	}
 
 	/**
@@ -184,6 +199,71 @@ class UserWatcher extends AbstractModule {
 		$user     = 0 === $user_id ? false : get_userdata( $user_id );
 
 		return false === $user ? null : $user;
+	}
+
+	/**
+	 * Returns the name of the option the module's settings are stored in.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  string
+	 */
+	public static function get_option_name(): string {
+		return a8csp_atlantis_generate_module_settings_key( self::NAME );
+	}
+
+	/**
+	 * Creates the log table if it is not there yet, and schedules the deleting of old entries.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  void
+	 */
+	public static function prepare_log(): void {
+		LogTable::maybe_create_table();
+
+		if ( false === wp_next_scheduled( self::PRUNE_HOOK ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::PRUNE_HOOK );
+		}
+	}
+
+	/**
+	 * Deletes the entries that are older than the number of days they are kept for.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  void
+	 */
+	public static function prune(): void {
+		$days = self::get_retention_days();
+		if ( 0 < $days ) {
+			LogTable::delete_older_than( $days, 20.0 );
+		}
+	}
+
+	/**
+	 * Stops watching when the watched user is deleted, and switches the module off. Otherwise a
+	 * database that hands the same ID to the next new user would have that person watched.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   int|string $user_id The ID of the user who was deleted.
+	 *
+	 * @return  void
+	 */
+	public static function stop_watching_deleted_user( int|string $user_id ): void {
+		$settings = a8csp_atlantis_get_module_settings( self::NAME );
+		if ( absint( $settings['user_id'] ?? 0 ) !== (int) $user_id ) {
+			return;
+		}
+
+		$settings['user_id'] = 0;
+		$settings['enabled'] = '0';
+		update_option( a8csp_atlantis_generate_module_settings_key( self::NAME ), $settings );
 	}
 
 	/**
@@ -294,7 +374,8 @@ class UserWatcher extends AbstractModule {
 		return array(
 			'enabled'        => $enabled,
 			'user_id'        => $user_id,
-			'retention_days' => absint( $input['retention_days'] ?? $stored['retention_days'] ?? self::DEFAULT_RETENTION_DAYS ),
+			// A field left empty keeps the number of days there was, not "forever".
+			'retention_days' => absint( is_numeric( $input['retention_days'] ?? null ) ? $input['retention_days'] : ( $stored['retention_days'] ?? self::DEFAULT_RETENTION_DAYS ) ),
 		);
 	}
 

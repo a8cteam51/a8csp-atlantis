@@ -57,6 +57,7 @@ class UserWatcher_Command {
 	 * * user_login     - The username of the watched user.
 	 * * retention_days - How many days entries are kept for. 0 keeps them forever.
 	 * * entries        - How many entries the log holds.
+	 * * table_bytes    - Roughly how much space the log table takes, as the database estimates it.
 	 *
 	 * ## EXAMPLES
 	 *
@@ -77,6 +78,7 @@ class UserWatcher_Command {
 			'user_login'     => null === $user ? '' : $user->user_login,
 			'retention_days' => UserWatcher::get_retention_days(),
 			'entries'        => LogTable::query( array( 'per_page' => 1 ) )['total'],
+			'table_bytes'    => LogTable::get_size()['bytes'],
 		);
 
 		$formatter = new Formatter( $assoc_args, array_keys( $row ) );
@@ -190,6 +192,11 @@ class UserWatcher_Command {
 			)
 		);
 
+		if ( 'count' === ( $assoc_args['format'] ?? '' ) ) {
+			\WP_CLI::line( (string) $results['total'] );
+			return;
+		}
+
 		$structured = \in_array( $assoc_args['format'] ?? 'table', array( 'json', 'yaml' ), true );
 		$fields     = \array_map( 'trim', \explode( ',', (string) ( $assoc_args['fields'] ?? 'id,created_at,event,object_type,object_id,request_id' ) ) );
 		if ( $structured && ! \in_array( 'data', $fields, true ) ) {
@@ -229,7 +236,25 @@ class UserWatcher_Command {
 	public function clear( array $args, array $assoc_args ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed
 		\WP_CLI::confirm( 'Delete every entry in the User Watcher log?', $assoc_args );
 
-		\WP_CLI::success( \sprintf( 'Deleted %d entries.', LogTable::delete_older_than( 0 ) ) );
+		$deleted = LogTable::delete_older_than( 0 );
+
+		// The log says that it was emptied, how much went, and who did it.
+		LogTable::insert_rows(
+			LogTable::get_table_name(),
+			array(
+				array(
+					'request_id'  => \bin2hex( \random_bytes( 8 ) ),
+					'user_id'     => (int) ( UserWatcher::get_watched_user()->ID ?? 0 ),
+					'event'       => 'watcher.log_cleared',
+					'object_type' => 'user',
+					'object_id'   => (string) \get_current_user_id(),
+					'data'        => (string) \wp_json_encode( array( 'entries' => $deleted ) ),
+					'created_at'  => \gmdate( 'Y-m-d H:i:s' ),
+				),
+			)
+		);
+
+		\WP_CLI::success( \sprintf( 'Deleted %d entries.', $deleted ) );
 	}
 
 	// endregion

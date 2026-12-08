@@ -353,8 +353,77 @@ class UserWatcherTestCest {
 
 		$stored = $this->get_entries( 'option.added', 'a8csp_test_watcher_large' )[0]['data']['new'];
 		Assert::assertTrue( $stored['truncated'] );
-		Assert::assertSame( 5 * Sanitizer::MAX_BYTES + 2, $stored['bytes'] );
+		Assert::assertSame( 5 * Sanitizer::MAX_BYTES, $stored['bytes'] );
 		Assert::assertSame( Sanitizer::MAX_BYTES, strlen( $stored['preview'] ) );
+		Assert::assertSame( sha1( str_repeat( 'a', 5 * Sanitizer::MAX_BYTES ) ), $stored['sha1'] );
+	}
+
+	/**
+	 * A large field is cut on its own: the fields sent after it are still stored, however many
+	 * large ones there are.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function one_large_field_does_not_hide_the_others( IntegrationTester $i ): void {
+		$stored = Sanitizer::value(
+			array(
+				'padding'    => str_repeat( '/', 20 * Sanitizer::MAX_BYTES ),
+				'newcontent' => str_repeat( 'b', 20 * Sanitizer::MAX_BYTES ),
+				'file'       => 'functions.php',
+				'theme'      => 'twentytwentyfive',
+				'not_a_num'  => NAN,
+			)
+		);
+
+		Assert::assertSame( 'functions.php', $stored['file'] );
+		Assert::assertSame( 'twentytwentyfive', $stored['theme'] );
+		Assert::assertSame( 20 * Sanitizer::MAX_BYTES, $stored['newcontent']['bytes'] );
+		Assert::assertSame( sha1( str_repeat( 'b', 20 * Sanitizer::MAX_BYTES ) ), $stored['newcontent']['sha1'] );
+		Assert::assertLessThan( 6 * Sanitizer::MAX_BYTES, strlen( (string) wp_json_encode( $stored, JSON_PARTIAL_OUTPUT_ON_ERROR ) ), 'The whole value stays small.' );
+
+		$many = Sanitizer::value( array_fill( 0, 2000, 'x' ) );
+		Assert::assertLessThan( 600, count( $many ), 'A value with very many items is cut short.' );
+		Assert::assertArrayHasKey( '[items left out]', $many );
+	}
+
+	/**
+	 * A secret is hidden when it sits beside its name rather than under it, when it is inside
+	 * text that is JSON, and when it is the key of a password reset link.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function secrets_beside_a_name_or_inside_json_are_hidden( IntegrationTester $i ): void {
+		$stored = Sanitizer::value(
+			array(
+				'meta'       => array(
+					12 => array(
+						'key'   => 'stripe_api_key',
+						'value' => 'made-up-key-one',
+					),
+					13 => array(
+						'key'   => 'subtitle',
+						'value' => 'A plain custom field',
+					),
+				),
+				'customized' => '{"client_secret":"made-up-secret-two","blogname":"A site name"}',
+				'reset'      => array(
+					'key'   => 'made-up-reset-key',
+					'login' => 'john_doe',
+				),
+			)
+		);
+		$json   = (string) wp_json_encode( $stored );
+
+		Assert::assertStringNotContainsString( 'made-up-key-one', $json );
+		Assert::assertStringNotContainsString( 'made-up-secret-two', $json );
+		Assert::assertStringNotContainsString( 'made-up-reset-key', $json );
+		Assert::assertSame( 'stripe_api_key', $stored['meta'][12]['key'], 'The name of the field is kept.' );
+		Assert::assertSame( 'A plain custom field', $stored['meta'][13]['value'] );
+		Assert::assertStringContainsString( 'A site name', $stored['customized'] );
 	}
 
 	/**
@@ -404,6 +473,124 @@ class UserWatcherTestCest {
 		$entries = $this->get_entries();
 		Assert::assertSame( array( 'auth.login', 'auth.login_failed' ), array_column( $entries, 'event' ) );
 		Assert::assertSame( 'incorrect_password', $entries[1]['data']['error'] );
+
+		do_action( 'after_password_reset', $other, 'made-up-new-password' );
+		do_action( 'after_password_reset', $watched, 'made-up-new-password' );
+		$recorder->flush();
+		Assert::assertCount( 1, $this->get_entries( 'user.password_reset' ) );
+	}
+
+	/**
+	 * Anybody can try to log in as the watched user. Such attempts are recorded up to a limit,
+	 * and the request of whoever is trying is not.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function failed_logins_cannot_fill_the_log( IntegrationTester $i ): void {
+		$recorder = $this->start_recorder();
+		$watched  = get_userdata( $this->watched_id );
+
+		for ( $attempt = 0; $attempt < 30; $attempt++ ) {
+			do_action( 'wp_login_failed', $watched->user_login, new WP_Error( 'incorrect_password' ) );
+			$recorder->flush();
+		}
+		$recorder->finish();
+
+		Assert::assertSame( array_fill( 0, 20, 'auth.login_failed' ), array_column( $this->get_entries(), 'event' ) );
+	}
+
+	/**
+	 * Code that makes the watched user the current user for a moment, during a request made by
+	 * somebody else, does not get that person's request recorded as the watched user's.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function a_request_by_somebody_else_is_not_recorded_as_the_watched_users( IntegrationTester $i ): void {
+		$recorder = $this->start_recorder();
+		wp_set_current_user( $this->other_id );
+		wp_set_current_user( $this->watched_id );
+		wp_set_current_user( $this->other_id );
+		$recorder->finish();
+		Assert::assertCount( 0, $this->get_entries(), 'Nothing was done meanwhile, so nothing is recorded.' );
+
+		wp_set_current_user( $this->watched_id );
+		update_option( 'a8csp_test_watcher_option', 'one' );
+		wp_set_current_user( $this->other_id );
+		delete_option( 'a8csp_test_watcher_option' );
+		$recorder->finish();
+
+		$entries = $this->get_entries();
+		Assert::assertSame( array( 'option.added', 'request' ), array_column( $entries, 'event' ) );
+		Assert::assertSame( $this->other_id, $entries[1]['data']['made_by_user'] );
+		Assert::assertArrayNotHasKey( 'ip', $entries[1]['data'] );
+		Assert::assertArrayNotHasKey( 'body', $entries[1]['data'] );
+	}
+
+	/**
+	 * A change to the module's own settings is recorded whoever makes it, and deleting the
+	 * watched user stops the watching.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function changes_to_the_watcher_itself_are_recorded( IntegrationTester $i ): void {
+		update_option(
+			self::OPTION_NAME,
+			array(
+				'enabled'        => '1',
+				'user_id'        => $this->watched_id,
+				'retention_days' => 30,
+			)
+		);
+		$recorder = $this->start_recorder();
+
+		wp_set_current_user( $this->other_id );
+		UserWatcher::stop_watching_deleted_user( $this->other_id );
+		Assert::assertSame( $this->watched_id, UserWatcher::get_watched_user()->ID, 'Deleting another user changes nothing.' );
+
+		UserWatcher::stop_watching_deleted_user( (string) $this->watched_id );
+		$recorder->finish();
+
+		$settings = get_option( self::OPTION_NAME );
+		Assert::assertSame( '0', $settings['enabled'] );
+		Assert::assertSame( 0, $settings['user_id'] );
+
+		$entries = $this->get_entries();
+		Assert::assertSame( array( 'watcher.settings_changed' ), array_column( $entries, 'event' ) );
+		Assert::assertSame( (string) $this->other_id, $entries[0]['object_id'], 'The entry names who made the change.' );
+		Assert::assertSame( $this->watched_id, $entries[0]['data']['old']['user_id'] );
+	}
+
+	/**
+	 * Text with a slash or an accented letter in it can be searched for, and deleting one value
+	 * of a meta key that has several reports that value.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function stored_values_can_be_searched_for( IntegrationTester $i ): void {
+		$recorder = $this->start_recorder();
+		$post_id  = (int) wp_insert_post( array( 'post_title' => 'A post with custom fields' ) );
+		add_post_meta( $post_id, 'a8csp_test_watcher_meta', 'one' );
+		add_post_meta( $post_id, 'a8csp_test_watcher_meta', 'café/au-lait' );
+
+		wp_set_current_user( $this->watched_id );
+		delete_post_meta( $post_id, 'a8csp_test_watcher_meta', 'café/au-lait' );
+		$recorder->flush();
+		wp_delete_post( $post_id, true );
+
+		$deleted = $this->get_entries( 'meta.deleted', (string) $post_id );
+		Assert::assertCount( 1, $deleted );
+		Assert::assertSame( 'café/au-lait', $deleted[0]['data']['old'] );
+
+		Assert::assertSame( 1, LogTable::query( array( 'search' => 'café/au' ) )['total'] );
+		Assert::assertSame( 0, LogTable::query( array( 'search' => 'tea/with-milk' ) )['total'] );
 	}
 
 	/**
@@ -552,7 +739,7 @@ class UserWatcherTestCest {
 	private function start_recorder(): Recorder {
 		wp_set_current_user( 0 );
 
-		$recorder = new Recorder( $this->watched_id, 0 );
+		$recorder = new Recorder( $this->watched_id );
 		$recorder->initialize();
 
 		return $recorder;

@@ -77,7 +77,17 @@ class Content extends AbstractListener {
 		}
 
 		if ( ! $update || null === $post_before ) {
-			$this->recorder->record( 'post.created', 'post', $post_id, self::sanitize_fields( self::get_post_fields( $post ) ) );
+			$fields = self::get_post_fields( $post );
+			if ( 'revision' === $post->post_type ) {
+				// A revision repeats the content of the post it belongs to, whose own change is
+				// recorded in full, so the content is stored as its length and a hash.
+				$fields['post_content'] = array(
+					'bytes' => strlen( $post->post_content ),
+					'sha1'  => sha1( $post->post_content ),
+				);
+			}
+
+			$this->recorder->record( 'post.created', 'post', $post_id, self::sanitize_fields( $fields ) );
 			return;
 		}
 
@@ -211,25 +221,20 @@ class Content extends AbstractListener {
 	private function terms_assigned( int $object_id, array $terms, array $tt_ids, string $taxonomy, bool $append, array $old_tt_ids ): void {
 		$old = array_map( 'intval', array_values( $old_tt_ids ) );
 		$new = array_map( 'intval', array_values( $tt_ids ) );
-		if ( $append ) {
-			$new = array_values( array_unique( array_merge( $old, $new ) ) );
-		}
 		sort( $old );
 		sort( $new );
-		if ( $old === $new ) {
+
+		// When terms are added to the ones already there, core does not say which those were, and
+		// lists a term that was already assigned along with the new ones.
+		$data = $append ? array( 'added_term_taxonomy_ids' => $new ) : array(
+			'old_term_taxonomy_ids' => $old,
+			'new_term_taxonomy_ids' => $new,
+		);
+		if ( ( $append && array() === $new ) || ( ! $append && $old === $new ) ) {
 			return;
 		}
 
-		$this->recorder->record(
-			'term.assigned',
-			self::is_post_taxonomy( $taxonomy ) ? 'post' : 'object',
-			$object_id,
-			array(
-				'taxonomy'              => $taxonomy,
-				'old_term_taxonomy_ids' => $old,
-				'new_term_taxonomy_ids' => $new,
-			)
-		);
+		$this->recorder->record( 'term.assigned', self::is_post_taxonomy( $taxonomy ) ? 'post' : 'object', $object_id, array( 'taxonomy' => $taxonomy ) + $data );
 	}
 
 	/**

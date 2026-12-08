@@ -45,14 +45,15 @@ class Recorder {
 	private const FLUSH_AT = 100;
 
 	/**
-	 * The transient that says old entries were deleted recently.
+	 * The most failed attempts to log in as the watched user that are recorded in an hour. Anyone
+	 * can make such an attempt, so without a limit anyone could fill the log.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
-	 * @var string
+	 * @var int
 	 */
-	private const PRUNED_TRANSIENT = 'a8csp_atlantis_user_watcher_pruned';
+	private const FAILED_LOGINS_PER_HOUR = 20;
 
 	/**
 	 * An identifier shared by every entry written during this request.
@@ -83,6 +84,26 @@ class Recorder {
 	 * @var bool
 	 */
 	private bool $seen = false;
+
+	/**
+	 * Whether the watched user logged out during this request.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var bool
+	 */
+	private bool $logged_out = false;
+
+	/**
+	 * The site the request started on, on a multisite network.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private int $blog_id;
 
 	/**
 	 * Entries waiting to be written.
@@ -124,12 +145,12 @@ class Recorder {
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
-	 * @param   int $user_id        The ID of the watched user.
-	 * @param   int $retention_days The number of days entries are kept for. Zero keeps them forever.
+	 * @param   int $user_id The ID of the watched user.
 	 */
-	public function __construct( private int $user_id, private int $retention_days ) {
+	public function __construct( private int $user_id ) {
 		$this->request_id = bin2hex( random_bytes( 8 ) );
 		$this->table_name = LogTable::get_table_name();
+		$this->blog_id    = get_current_blog_id();
 	}
 
 	// endregion
@@ -150,6 +171,12 @@ class Recorder {
 		add_action( 'wp_login', self::guard( $this->record_login( ... ) ), 10, 2 );
 		add_action( 'wp_login_failed', self::guard( $this->record_failed_login( ... ) ), 10, 2 );
 		add_action( 'wp_logout', self::guard( $this->record_logout( ... ) ) );
+		add_action( 'after_password_reset', self::guard( $this->record_password_reset( ... ) ) );
+
+		// Whoever changes or deletes the module's own settings, the log says so.
+		$option = UserWatcher::get_option_name();
+		add_action( "update_option_{$option}", self::guard( $this->record_settings_change( ... ) ), 10, 2 );
+		add_action( "delete_option_{$option}", self::guard( fn() => $this->add( 'watcher.settings_deleted', 'user', get_current_user_id() ) ), 10, 0 );
 		add_action( 'shutdown', self::guard( $this->finish( ... ) ), PHP_INT_MAX );
 
 		// Another plugin may have set the current user before this one loaded.
@@ -247,8 +274,8 @@ class Recorder {
 	// region HOOKS
 
 	/**
-	 * Records the request itself and writes everything out, at the end of a request the watched
-	 * user was seen in.
+	 * Writes out what was collected, then records the request itself, at the end of a request the
+	 * watched user was seen in.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -256,17 +283,28 @@ class Recorder {
 	 * @return  void
 	 */
 	public function finish(): void {
+		// What was collected is written first, so that nothing that goes wrong while describing
+		// the request can lose it.
+		$this->flush();
+
 		if ( ! $this->seen ) {
 			return;
 		}
 
-		$this->add( 'request', 'request', $this->request_id, RequestSnapshot::capture( $this->get_auth(), $this->recorded ) );
-		$this->flush();
-
-		if ( 0 < $this->retention_days && false === get_transient( self::PRUNED_TRANSIENT ) ) {
-			set_transient( self::PRUNED_TRANSIENT, '1', DAY_IN_SECONDS );
-			LogTable::delete_older_than( $this->retention_days );
+		// Some code makes another user the current one for a moment, to send them an email in
+		// their own language for instance. If that is all that happened, the request is somebody
+		// else's: it is recorded only if something was done meanwhile, and then without the
+		// details of the person who made it.
+		$own_request = $this->is_watching() || $this->logged_out;
+		if ( ! $own_request && 0 === $this->recorded ) {
+			return;
 		}
+		if ( $own_request && 0 === $this->recorded && RequestSnapshot::is_background_noise() ) {
+			return;
+		}
+
+		$this->add( 'request', 'request', $this->request_id, $own_request ? RequestSnapshot::capture( $this->get_auth(), $this->recorded ) : RequestSnapshot::capture_for_another_user( $this->recorded ) );
+		$this->flush();
 	}
 
 	/**
@@ -342,9 +380,13 @@ class Recorder {
 		if ( false === $user || ! in_array( strtolower( $username ), array( strtolower( $user->user_login ), strtolower( $user->user_email ) ), true ) ) {
 			return;
 		}
+		if ( self::FAILED_LOGINS_PER_HOUR <= LogTable::count_recent( 'auth.login_failed', HOUR_IN_SECONDS ) ) {
+			return;
+		}
 
-		$this->start();
-		$this->add( 'auth.login_failed', 'user', $this->user_id, array( 'error' => null === $error ? '' : (string) $error->get_error_code() ) );
+		// Whoever is trying is not the watched user, so the request is not recorded: only that an
+		// attempt was made, and from where.
+		$this->add( 'auth.login_failed', 'user', $this->user_id, array( 'error' => null === $error ? '' : (string) $error->get_error_code() ) + RequestSnapshot::capture_origin() );
 	}
 
 	/**
@@ -363,7 +405,48 @@ class Recorder {
 		}
 
 		$this->start();
+		$this->logged_out = true;
 		$this->add( 'auth.logout', 'user', $this->user_id );
+	}
+
+	/**
+	 * Records the watched user's password being reset through the "Lost your password?" link.
+	 * Nobody is logged in when that happens.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   \WP_User $user The user whose password was reset.
+	 *
+	 * @return  void
+	 */
+	private function record_password_reset( \WP_User $user ): void {
+		if ( $this->user_id === (int) $user->ID ) {
+			$this->add( 'user.password_reset', 'user', $this->user_id, RequestSnapshot::capture_origin() );
+		}
+	}
+
+	/**
+	 * Records a change to the module's own settings, whoever makes it.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   mixed $old_value The settings before.
+	 * @param   mixed $new_value The settings after, or null when they were deleted.
+	 *
+	 * @return  void
+	 */
+	private function record_settings_change( mixed $old_value, mixed $new_value ): void {
+		$this->add(
+			'watcher.settings_changed',
+			'user',
+			get_current_user_id(),
+			array(
+				'old' => Sanitizer::value( $old_value ),
+				'new' => Sanitizer::value( $new_value ),
+			)
+		);
 	}
 
 	// endregion
@@ -404,18 +487,22 @@ class Recorder {
 	 * @return  void
 	 */
 	private function add( string $event, string $object_type, string|int $object_id, array $data = array() ): void {
-		$json = wp_json_encode( $data );
-		if ( false === $json || strlen( $json ) > 4 * Sanitizer::MAX_BYTES ) {
-			$json = (string) wp_json_encode( Sanitizer::value( $data ) );
+		if ( is_multisite() && get_current_blog_id() !== $this->blog_id ) {
+			$data['blog_id'] = get_current_blog_id();
 		}
+
+		// Slashes are left as they are so that paths can be searched for, and a value that cannot
+		// be encoded costs only itself, not the entry.
+		$json = wp_json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR );
 
 		$this->buffer[] = array(
 			'request_id'  => $this->request_id,
 			'user_id'     => $this->user_id,
 			'event'       => substr( $event, 0, 64 ),
 			'object_type' => substr( $object_type, 0, 32 ),
-			'object_id'   => mb_substr( (string) $object_id, 0, 191 ),
-			'data'        => $json,
+			// Control characters are removed: the ID is printed as it is by the `log` command.
+			'object_id'   => mb_substr( (string) preg_replace( '/[\x00-\x1F\x7F]/', '', (string) $object_id ), 0, 191 ),
+			'data'        => false === $json ? '{}' : $json,
 			'created_at'  => gmdate( 'Y-m-d H:i:s' ),
 		);
 		++$this->recorded;
