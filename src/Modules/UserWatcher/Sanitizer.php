@@ -42,7 +42,7 @@ final class Sanitizer {
 	 *
 	 * @var string
 	 */
-	private const SENSITIVE_KEY_PATTERN = '/pass|pwd|secret|token|nonce|authorization|cookie|api[_-]?key|private[_-]?key|consumer[_-]?key|license[_-]?key|credential|card[_-]?number|cvc|cvv/i';
+	private const SENSITIVE_KEY_PATTERN = '/pass|pwd|secret|token|nonce|salt|authorization|cookie|auth[_-]?key|logged[_-]?in[_-]?key|api[_-]?key|private[_-]?key|consumer[_-]?key|license[_-]?key|credential|card[_-]?number|cvc|cvv/i';
 
 	// endregion
 

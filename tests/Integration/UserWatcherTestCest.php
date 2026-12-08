@@ -149,8 +149,8 @@ class UserWatcherTestCest {
 	}
 
 	/**
-	 * Saving the settings form finds the user that was typed, keeps the stored user when the
-	 * typed one is unknown, and never enables the module without a user.
+	 * Saving the settings form keeps the stored user when the selected one does not exist, and
+	 * never enables the module without a user.
 	 *
 	 * @param IntegrationTester $i Tester instance.
 	 *
@@ -162,7 +162,7 @@ class UserWatcherTestCest {
 		$saved = UserWatcher::sanitize_settings(
 			array(
 				'enabled' => '1',
-				'user'    => '',
+				'user_id' => '0',
 			)
 		);
 		Assert::assertSame( '0', $saved['enabled'], 'No user: the module stays off.' );
@@ -172,7 +172,7 @@ class UserWatcherTestCest {
 		$saved = UserWatcher::sanitize_settings(
 			array(
 				'enabled'        => '1',
-				'user'           => get_userdata( $this->watched_id )->user_login,
+				'user_id'        => (string) $this->watched_id,
 				'retention_days' => '14',
 			)
 		);
@@ -184,13 +184,12 @@ class UserWatcherTestCest {
 		$saved = UserWatcher::sanitize_settings(
 			array(
 				'enabled' => '1',
-				'user'    => 'nobody-by-this-name',
+				'user_id' => '999999999',
 			)
 		);
-		Assert::assertSame( $this->watched_id, $saved['user_id'], 'An unknown user keeps the stored one.' );
+		Assert::assertSame( $this->watched_id, $saved['user_id'], 'A user who does not exist keeps the stored one.' );
 		Assert::assertSame( 14, $saved['retention_days'], 'A save without the field keeps the stored number of days.' );
 
-		// A programmatic save sends the user ID rather than what was typed.
 		$saved = UserWatcher::sanitize_settings(
 			array(
 				'enabled' => '0',
@@ -461,6 +460,44 @@ class UserWatcherTestCest {
 	}
 
 	/**
+	 * Core passes many IDs to its hooks as numeric strings. Deleting a comment and a term are two
+	 * such cases, and both are recorded.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function deletions_core_reports_with_string_ids_are_recorded( IntegrationTester $i ): void {
+		$recorder   = $this->start_recorder();
+		$post_id    = (int) wp_insert_post(
+			array(
+				'post_title'  => 'A post to comment on',
+				'post_status' => 'publish',
+			)
+		);
+		$comment_id = (int) wp_insert_comment(
+			array(
+				'comment_post_ID' => $post_id,
+				'comment_content' => 'A comment to delete',
+			)
+		);
+		$term       = wp_insert_term( 'A term to delete ' . wp_generate_password( 6, false ), 'category' );
+		Assert::assertIsArray( $term );
+
+		wp_set_current_user( $this->watched_id );
+		wp_delete_comment( $comment_id, true );
+		wp_delete_term( (int) $term['term_id'], 'category' );
+		// A string ID, as code that reads IDs from the database passes.
+		wp_delete_post( (string) $post_id, true );
+		$recorder->flush();
+
+		$events = array_column( $this->get_entries(), 'object_id', 'event' );
+		Assert::assertSame( (string) $comment_id, $events['comment.deleted'] ?? null );
+		Assert::assertSame( (string) $term['term_id'], $events['term.deleted'] ?? null );
+		Assert::assertSame( (string) $post_id, $events['post.deleted'] ?? null );
+	}
+
+	/**
 	 * Old entries are deleted; newer ones are kept.
 	 *
 	 * @param IntegrationTester $i Tester instance.
@@ -499,7 +536,7 @@ class UserWatcherTestCest {
 	 * @return void
 	 */
 	public function sensitive_keys_are_recognised( IntegrationTester $i ): void {
-		foreach ( array( 'user_pass', 'pwd', '_wpnonce', 'session_tokens', 'stripe_api_key', 'client_secret', 'Authorization', 'consumer-key' ) as $key ) {
+		foreach ( array( 'user_pass', 'pwd', '_wpnonce', 'session_tokens', 'stripe_api_key', 'client_secret', 'Authorization', 'consumer-key', 'auth_key', 'secure_auth_salt', 'logged_in_key', 'logged_in_salt' ) as $key ) {
 			Assert::assertTrue( Sanitizer::is_sensitive_key( $key ), $key );
 		}
 		foreach ( array( 'post_author', 'blogname', 'meta_key', 'siteurl' ) as $key ) {

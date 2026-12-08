@@ -263,9 +263,9 @@ class UserWatcher extends AbstractModule {
 	/**
 	 * Sanitizes the module settings on save.
 	 *
-	 * Registered as the option's `sanitize_callback`, so it sees both the settings form (which
-	 * sends the user as typed, in `user`) and programmatic saves (which send `user_id`). An unknown
-	 * user keeps the one already stored, and the module cannot be switched on without a user.
+	 * Registered as the option's `sanitize_callback`, so it sees every save: the settings form
+	 * and programmatic ones alike. A user who does not exist keeps the one already stored, and
+	 * the module cannot be switched on without a user.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -278,9 +278,11 @@ class UserWatcher extends AbstractModule {
 		$input  = is_array( $input ) ? $input : array();
 		$stored = a8csp_atlantis_get_module_settings( self::NAME );
 
-		$user_id = absint( $input['user_id'] ?? 0 );
-		if ( isset( $input['user'] ) && is_string( $input['user'] ) ) {
-			$user_id = self::sanitize_typed_user( $input['user'], absint( $stored['user_id'] ?? 0 ) );
+		$stored_user_id = absint( $stored['user_id'] ?? 0 );
+		$user_id        = absint( $input['user_id'] ?? 0 );
+		if ( 0 !== $user_id && $user_id !== $stored_user_id && false === get_userdata( $user_id ) ) {
+			$user_id = $stored_user_id;
+			self::add_settings_error( 'unknown_user', __( 'User Watcher: the selected user does not exist, so the user to watch was not changed.', 'a8csp-atlantis' ) );
 		}
 
 		$enabled = '1' === (string) ( $input['enabled'] ?? '0' ) ? '1' : '0';
@@ -294,40 +296,6 @@ class UserWatcher extends AbstractModule {
 			'user_id'        => $user_id,
 			'retention_days' => absint( $input['retention_days'] ?? $stored['retention_days'] ?? self::DEFAULT_RETENTION_DAYS ),
 		);
-	}
-
-	/**
-	 * Turns what was typed into the "User to watch" field into a user ID. An empty field watches
-	 * nobody; an unknown user keeps the one already stored and says so.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @param   string $typed          The user ID, email address or username that was typed.
-	 * @param   int    $stored_user_id The ID of the user stored before the save.
-	 *
-	 * @return  int
-	 */
-	private static function sanitize_typed_user( string $typed, int $stored_user_id ): int {
-		if ( '' === trim( $typed ) ) {
-			return 0;
-		}
-
-		$user = self::find_user( $typed );
-		if ( null !== $user ) {
-			return $user->ID;
-		}
-
-		self::add_settings_error(
-			'unknown_user',
-			wp_sprintf(
-				/* translators: %s: the user ID, email address or username that was typed */
-				__( 'User Watcher: no user was found for "%s", so the user to watch was not changed.', 'a8csp-atlantis' ),
-				$typed
-			)
-		);
-
-		return $stored_user_id;
 	}
 
 	/**
@@ -396,10 +364,10 @@ class UserWatcher extends AbstractModule {
 	}
 
 	/**
-	 * Renders the field for the user to watch.
+	 * Renders the list of users to choose the watched user from.
 	 *
-	 * A text field rather than a list of users, which would have to load every user on sites
-	 * that have hundreds of thousands of them.
+	 * Only accounts that can edit content are listed, so that the list stays short on sites with
+	 * very many subscribers or customers. The user already being watched is always listed.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -408,26 +376,24 @@ class UserWatcher extends AbstractModule {
 	 */
 	private function render_user_field(): void {
 		$option_name = a8csp_atlantis_generate_module_settings_key( self::NAME );
-		$user        = self::get_watched_user();
+		$settings    = a8csp_atlantis_get_module_settings( self::NAME );
 
-		printf(
-			'<input type="text" class="regular-text" id="%1$s_user" name="%1$s[user]" value="%2$s" autocomplete="off" />',
-			esc_attr( $option_name ),
-			esc_attr( null === $user ? '' : $user->user_login )
+		wp_dropdown_users(
+			array(
+				'name'              => $option_name . '[user_id]',
+				'id'                => $option_name . '_user',
+				'selected'          => absint( $settings['user_id'] ?? 0 ),
+				'include_selected'  => true,
+				'show'              => 'display_name_with_login',
+				'show_option_none'  => __( '— Nobody —', 'a8csp-atlantis' ),
+				'option_none_value' => 0,
+				'capability'        => 'edit_posts',
+			)
 		);
-		echo '<p class="description">' . esc_html__( 'A username, email address or user ID. Leave empty to watch nobody.', 'a8csp-atlantis' ) . '</p>';
-
-		if ( null !== $user ) {
-			echo '<p class="description">' . esc_html(
-				wp_sprintf(
-					/* translators: 1: display name, 2: email address, 3: user ID */
-					__( 'Selected: %1$s (%2$s, user ID %3$d).', 'a8csp-atlantis' ),
-					$user->display_name,
-					$user->user_email,
-					$user->ID
-				)
-			) . '</p>';
-		}
+		echo '<p class="description">' . wp_kses(
+			__( 'Accounts that can edit content are listed. To watch any other account, use <code>wp atlantis module user-watcher set-user</code>.', 'a8csp-atlantis' ),
+			array( 'code' => array() )
+		) . '</p>';
 	}
 
 	/**

@@ -12,12 +12,12 @@ table in the site's own database.
 
 In `Atlantis > Modules > User Watcher`:
 
-1. Type the account's username, email address or user ID into **User to watch**.
+1. Choose the account from **User to watch**.
 2. Tick **Enabled** and save.
 
-The module cannot be enabled without a user. The field is a text field rather
-than a list of users, so that the screen stays usable on sites with very many
-users.
+The module cannot be enabled without a user. The list shows the accounts that
+can edit content, so that it stays short on sites with very many subscribers or
+customers. Any other account can be chosen with WP-CLI.
 
 Or with WP-CLI:
 

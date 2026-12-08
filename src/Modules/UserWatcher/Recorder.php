@@ -171,9 +171,14 @@ class Recorder {
 	 * @return  \Closure
 	 */
 	public static function guard( \Closure $callback ): \Closure {
-		return static function ( mixed ...$arguments ) use ( $callback ): mixed {
+		// Called through reflection so that the arguments are coerced as they are when WordPress
+		// calls a callback itself. A direct call from this file would be a strict one, and would
+		// refuse the numeric strings that core passes for many IDs.
+		$reflection = new \ReflectionFunction( $callback );
+
+		return static function ( mixed ...$arguments ) use ( $reflection ): mixed {
 			try {
-				return $callback( ...$arguments );
+				return $reflection->invokeArgs( $arguments );
 			} catch ( \Throwable $throwable ) {
 				error_log( '[A8CSP Atlantis] User Watcher could not record ' . current_filter() . ': ' . $throwable->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 
