@@ -234,6 +234,10 @@ class UserWatcher_Command {
 	 * @param array<string, string|bool> $assoc_args Flags.
 	 */
 	public function clear( array $args, array $assoc_args ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed
+		if ( UserWatcher::is_locked() ) {
+			\WP_CLI::error( UserWatcher::refuse( 'clear' )->get_error_message() );
+		}
+
 		\WP_CLI::confirm( 'Delete every entry in the User Watcher log?', $assoc_args );
 
 		$deleted = LogTable::delete_older_than( 0 );

@@ -184,9 +184,9 @@ Values whose names look like secrets are replaced with `[redacted]`, and long
 values are cut down. Requests by anybody else are not recorded.
 
 The log is stored in the `{$wpdb->prefix}a8csp_atlantis_user_watcher_log` table,
-which is created when the module is first enabled. Nothing is sent anywhere.
-Entries are kept for 90 days by default and are read from `Atlantis > User
-Watcher` or with `wp atlantis module user-watcher log`.
+which is created on the first request after the module is enabled with a user.
+Nothing is sent anywhere. Entries are kept for 90 days by default and are read
+from `Atlantis > User Watcher` or with `wp atlantis module user-watcher log`.
 
 More detail: `src/Modules/UserWatcher/README.md`.
 

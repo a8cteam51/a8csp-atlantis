@@ -61,9 +61,11 @@ class SettingsScreen {
 	/**
 	 * Sanitizes the module settings on save.
 	 *
-	 * Registered as the option's `sanitize_callback`, so it sees every save: the settings form
-	 * and programmatic ones alike. A user who does not exist keeps the one already stored, and
-	 * the module cannot be switched on without a user.
+	 * Registered as the option's `sanitize_callback` in the admin, so it sees every save made
+	 * there. A save from WP-CLI or the REST API does not pass through it: those go through
+	 * `UserWatcher::set_enabled()` and `UserWatcher::set_watched_user()`, which do their own
+	 * checks. A user who does not exist keeps the one already stored, and the module cannot be
+	 * switched on without a user.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0

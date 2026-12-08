@@ -66,6 +66,26 @@ final class Sanitizer {
 	private const MAX_DEPTH = 12;
 
 	/**
+	 * The most fields of a value that are kept by name whatever else runs out.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_FIELDS = 2000;
+
+	/**
+	 * The most items looked at inside one piece of text that is JSON.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var int
+	 */
+	private const MAX_JSON_ITEMS = 5000;
+
+	/**
 	 * The longest text that is checked for being JSON with secrets inside, in bytes.
 	 *
 	 * @since   1.7.0
@@ -189,7 +209,7 @@ final class Sanitizer {
 	 */
 	private static function clean( mixed $value, int $depth, int &$bytes, int &$items ): mixed {
 		if ( is_string( $value ) ) {
-			return self::clean_text( $value, $depth, $bytes, $items );
+			return self::clean_text( $value, $depth, $bytes );
 		}
 		if ( is_object( $value ) ) {
 			$value = $value instanceof \JsonSerializable ? $value->jsonSerialize() : get_object_vars( $value );
@@ -219,17 +239,48 @@ final class Sanitizer {
 		$clean = array();
 
 		foreach ( $values as $key => $item ) {
-			if ( 0 >= $items ) {
+			// The fields of the value itself are all kept, by name at least, up to a generous
+			// number: what runs out is the room for what is nested inside them.
+			$kept = 0 === $depth && self::MAX_FIELDS > count( $clean );
+			if ( 0 >= $items && ! $kept ) {
 				$clean['[items left out]'] = count( $values ) - count( $clean );
 				break;
 			}
-			--$items;
 
 			$key           = is_string( $key ) ? self::cut( $key, 191 ) : $key;
-			$clean[ $key ] = is_string( $key ) && self::is_sensitive_key( $key ) ? self::REDACTED : self::clean( $item, $depth + 1, $bytes, $items );
+			$clean[ $key ] = self::clean_item( $key, $item, $depth, $bytes, $items );
 		}
 
 		return self::hide_named_values( $clean );
+	}
+
+	/**
+	 * Makes one item of an array safe to store.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   int|string $key   The item's key.
+	 * @param   mixed      $item  The item.
+	 * @param   int        $depth How deeply nested the array is.
+	 * @param   int        $bytes The bytes of text that may still be stored. Reduced as they are used.
+	 * @param   int        $items The array items that may still be stored. Reduced as they are used.
+	 *
+	 * @return  mixed
+	 */
+	private static function clean_item( int|string $key, mixed $item, int $depth, int &$bytes, int &$items ): mixed {
+		if ( is_string( $key ) && self::is_sensitive_key( $key ) ) {
+			return self::REDACTED;
+		}
+
+		// With no room left, a field is still kept by name, and so is its value unless it is a
+		// list or an object, which is where the room goes.
+		if ( 0 >= $items && ( is_array( $item ) || is_object( $item ) ) ) {
+			return '[left out: too many items]';
+		}
+		--$items;
+
+		return self::clean( $item, $depth + 1, $bytes, $items );
 	}
 
 	/**
@@ -241,19 +292,17 @@ final class Sanitizer {
 	 * @param   string $text  The text.
 	 * @param   int    $depth How deeply nested the text is.
 	 * @param   int    $bytes The bytes of text that may still be stored. Reduced as they are used.
-	 * @param   int    $items The array items that may still be stored. Reduced as they are used.
 	 *
 	 * @return  string|array<string, mixed>
 	 */
-	private static function clean_text( string $text, int $depth, int &$bytes, int &$items ): string|array {
+	private static function clean_text( string $text, int $depth, int &$bytes ): string|array {
 		$length = strlen( $text );
 		$hash   = sha1( $text );
 
-		// JSON too long to look inside gets no preview, since a secret could be in it.
-		$looks_json = 1 === preg_match( '/^\s*[{\[]/', $text );
-		$checkable  = self::MAX_JSON_BYTES >= $length && self::MAX_DEPTH > $depth;
-		$text       = $looks_json && $checkable ? self::hide_in_json( $text, $depth, $items ) : $text;
-		$preview    = $looks_json && ! $checkable ? 0 : max( 0, min( self::MAX_BYTES, $bytes ) );
+		// JSON that cannot be looked inside gets no preview, since a secret could be in it.
+		$checked = 1 === preg_match( '/^\s*[{\[]/', $text ) ? self::hide_in_json( $text, $depth ) : $text;
+		$preview = null === $checked ? 0 : max( 0, min( self::MAX_BYTES, $bytes ) );
+		$text    = $checked ?? $text;
 
 		if ( strlen( $text ) <= $preview ) {
 			$bytes -= strlen( $text );
@@ -279,18 +328,26 @@ final class Sanitizer {
 	 *
 	 * @param   string $text  The text, which may be JSON.
 	 * @param   int    $depth How deeply nested the text is.
-	 * @param   int    $items The array items that may still be stored. Reduced as they are used.
 	 *
-	 * @return  string The text as it was if nothing in it had to be hidden, or the JSON again without the secrets.
+	 * @return  string|null The text as it was if it is not JSON or nothing in it had to be hidden, the JSON again
+	 *                      without the secrets, or null if it is too long or too large to have been looked through.
 	 */
-	private static function hide_in_json( string $text, int $depth, int &$items ): string {
+	private static function hide_in_json( string $text, int $depth ): ?string {
+		if ( self::MAX_JSON_BYTES < strlen( $text ) || self::MAX_DEPTH <= $depth ) {
+			return null;
+		}
+
 		$decoded = json_decode( $text, true );
 		if ( ! is_array( $decoded ) ) {
 			return $text;
 		}
 
-		$unlimited = PHP_INT_MAX;
-		$hidden    = self::clean( $decoded, $depth + 1, $unlimited, $items );
+		$bytes  = PHP_INT_MAX;
+		$items  = self::MAX_JSON_ITEMS;
+		$hidden = self::clean( $decoded, $depth + 1, $bytes, $items );
+		if ( 0 >= $items ) {
+			return null;
+		}
 
 		return $hidden === $decoded ? $text : (string) wp_json_encode( $hidden, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR );
 	}

@@ -153,9 +153,7 @@ final class RequestSnapshot {
 	}
 
 	/**
-	 * Returns the WP-CLI command line with the secrets that can be recognised hidden: the value
-	 * of a secret-looking flag, and whatever follows a secret-looking name, as in
-	 * `wp option update some_api_key <value>`. Code passed to `wp eval` cannot be checked.
+	 * Returns the WP-CLI command line of the current process, with recognisable secrets hidden.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
@@ -163,24 +161,54 @@ final class RequestSnapshot {
 	 * @return  string
 	 */
 	private static function get_cli_command(): string {
-		$arguments = array_map( 'strval', array_slice( (array) ( $GLOBALS['argv'] ?? array() ), 1 ) );
-		$hide      = false;
+		return self::describe_command( array_map( 'strval', array_slice( (array) ( $GLOBALS['argv'] ?? array() ), 1 ) ) );
+	}
+
+	/**
+	 * Returns a command line with the secrets that can be recognised hidden: the value of a
+	 * secret-looking flag, a secret inside JSON passed as a value, and whatever follows a
+	 * secret-looking name, as in `wp option update some_api_key <value>`. Code passed to
+	 * `wp eval` cannot be checked.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string[] $arguments The arguments, without the name of the program.
+	 *
+	 * @return  string
+	 */
+	public static function describe_command( array $arguments ): string {
+		$hide = false;
 
 		foreach ( $arguments as $index => $argument ) {
-			if ( str_starts_with( $argument, '--' ) ) {
-				$flag                = explode( '=', $argument, 2 );
-				$arguments[ $index ] = 2 === count( $flag ) && Sanitizer::is_sensitive_key( $flag[0] ) ? $flag[0] . '=' . Sanitizer::REDACTED : $argument;
+			$flag = str_starts_with( $argument, '--' ) ? explode( '=', $argument, 2 ) : array();
+			if ( 2 === count( $flag ) ) {
+				$arguments[ $index ] = $flag[0] . '=' . self::describe_argument( $flag[1], $flag[0] );
 				continue;
 			}
 
-			$arguments[ $index ] = $hide ? Sanitizer::REDACTED : $argument;
-			$hide                = $hide || Sanitizer::is_sensitive_key( $argument );
+			$arguments[ $index ] = $hide ? Sanitizer::REDACTED : self::describe_argument( $argument );
+			$hide                = $hide || ( array() === $flag && Sanitizer::is_sensitive_key( $argument ) );
 		}
 
-		// Each argument is checked on its own, so that JSON passed as one is looked inside.
-		$arguments = array_map( static fn( mixed $argument ): string => is_string( $argument ) ? $argument : '[long argument]', (array) Sanitizer::value( $arguments ) );
-
 		return implode( ' ', $arguments );
+	}
+
+	/**
+	 * Returns one argument of a command line as it is stored.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string $argument The argument, or the value of a flag.
+	 * @param   string $name     The name of the flag the value belongs to, if any.
+	 *
+	 * @return  string
+	 */
+	private static function describe_argument( string $argument, string $name = '' ): string {
+		$stored = Sanitizer::value( $argument, $name );
+
+		return is_string( $stored ) ? $stored : '[long argument]';
 	}
 
 	/**

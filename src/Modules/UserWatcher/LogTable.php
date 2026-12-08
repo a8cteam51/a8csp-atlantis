@@ -149,7 +149,7 @@ class LogTable {
 				`created_at` datetime NOT NULL,
 				PRIMARY KEY  (`id`),
 				KEY `request_id` (`request_id`),
-				KEY `event` (`event`),
+				KEY `event_created_at` (`event`,`created_at`),
 				KEY `created_at` (`created_at`)
 			) $charset_collate;"
 		);

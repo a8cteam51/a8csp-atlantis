@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\LogTable;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\Recorder;
+use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\RequestSnapshot;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\Sanitizer;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\SettingsScreen;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\UserWatcher;
@@ -384,8 +385,24 @@ class UserWatcherTestCest {
 		Assert::assertSame( sha1( str_repeat( 'b', 20 * Sanitizer::MAX_BYTES ) ), $stored['newcontent']['sha1'] );
 		Assert::assertLessThan( 6 * Sanitizer::MAX_BYTES, strlen( (string) wp_json_encode( $stored, JSON_PARTIAL_OUTPUT_ON_ERROR ) ), 'The whole value stays small.' );
 
-		$many = Sanitizer::value( array_fill( 0, 2000, 'x' ) );
-		Assert::assertLessThan( 600, count( $many ), 'A value with very many items is cut short.' );
+		// Very many items in one field, as JSON or as an array, do not hide the fields after it.
+		$stored = Sanitizer::value(
+			array(
+				'customized' => (string) wp_json_encode( array_fill( 0, 600, 'x' ) ),
+				'actions'    => array_fill( 0, 600, array( 'id' => 'x' ) ),
+				'widgets'    => array( 'one', 'two' ),
+				'post_title' => 'A title after the large fields',
+				'status'     => 'publish',
+			)
+		);
+		Assert::assertSame( (string) wp_json_encode( array_fill( 0, 600, 'x' ) ), $stored['customized'], 'JSON with nothing to hide is stored as it was.' );
+		Assert::assertArrayHasKey( '[items left out]', $stored['actions'] );
+		Assert::assertSame( '[left out: too many items]', $stored['widgets'] );
+		Assert::assertSame( 'A title after the large fields', $stored['post_title'] );
+		Assert::assertSame( 'publish', $stored['status'] );
+
+		$many = Sanitizer::value( array_fill( 0, 5000, 'x' ) );
+		Assert::assertLessThan( 2100, count( $many ), 'A value with very many fields of its own is cut short.' );
 		Assert::assertArrayHasKey( '[items left out]', $many );
 	}
 
@@ -630,7 +647,15 @@ class UserWatcherTestCest {
 		Assert::assertSame( 'a8csp_atlantis_watched_user_cannot_change', $disabled->get_error_code() );
 		Assert::assertInstanceOf( WP_Error::class, UserWatcher::set_watched_user( (string) $this->other_id ) );
 		$recorder->flush();
-		Assert::assertCount( 3, $this->get_entries( 'watcher.change_refused' ) );
+
+		// Two updates, a delete, switching off and choosing somebody else: each attempt is recorded.
+		$refused = array_column( array_column( $this->get_entries( 'watcher.change_refused' ), 'data' ), 'attempted' );
+		Assert::assertCount( 5, $refused );
+		Assert::assertSame( array( 'delete', 'disable', 'set-user' ), array_slice( $refused, 2 ) );
+
+		// Deleted, then put back: the log reads in the order things happened.
+		$events = array_column( $this->get_entries(), 'event' );
+		Assert::assertLessThan( array_search( 'option.added', $events, true ), array_search( 'option.deleted', $events, true ) );
 
 		$status = UserWatcher::get_status();
 		Assert::assertTrue( $status['recording'] );
@@ -647,6 +672,144 @@ class UserWatcherTestCest {
 		wp_set_current_user( $this->watched_id );
 		UserWatcher::stop_watching_deleted_user( $this->watched_id );
 		Assert::assertSame( 0, get_option( self::OPTION_NAME )['user_id'] );
+	}
+
+	/**
+	 * The modules screen saves every module's settings at once. The watched account saving it
+	 * with these settings as they are is not an attempt to change them, even when they were
+	 * stored by WP-CLI, which leaves out the number of days.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function saving_the_settings_unchanged_is_not_refused( IntegrationTester $i ): void {
+		update_option(
+			self::OPTION_NAME,
+			array(
+				'enabled' => '1',
+				'user_id' => $this->watched_id,
+			)
+		);
+		$recorder = $this->start_recorder();
+
+		wp_set_current_user( $this->watched_id );
+		update_option(
+			self::OPTION_NAME,
+			SettingsScreen::sanitize_settings(
+				array(
+					'enabled'        => '1',
+					'user_id'        => (string) $this->watched_id,
+					'retention_days' => (string) UserWatcher::DEFAULT_RETENTION_DAYS,
+				)
+			)
+		);
+		$recorder->flush();
+
+		Assert::assertCount( 0, $this->get_entries( 'watcher.change_refused' ) );
+		Assert::assertSame( $this->watched_id, UserWatcher::get_watched_user()->ID );
+	}
+
+	/**
+	 * The module's own hooks are in place whether it is on or off, the scheduled event deletes
+	 * what is older than the settings say, and a number of days that is not a number means the
+	 * default, not "forever".
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function old_entries_are_deleted_on_schedule( IntegrationTester $i ): void {
+		Assert::assertNotFalse( has_action( UserWatcher::PRUNE_HOOK, array( UserWatcher::class, 'prune' ) ) );
+		Assert::assertNotFalse( has_action( 'deleted_user', array( UserWatcher::class, 'stop_watching_deleted_user' ) ) );
+
+		$row = array(
+			'request_id'  => 'abc',
+			'user_id'     => $this->watched_id,
+			'event'       => 'request',
+			'object_type' => 'request',
+			'object_id'   => 'abc',
+			'data'        => '{}',
+		);
+		LogTable::insert_rows(
+			LogTable::get_table_name(),
+			array(
+				$row + array( 'created_at' => gmdate( 'Y-m-d H:i:s', time() - 40 * DAY_IN_SECONDS ) ),
+				$row + array( 'created_at' => gmdate( 'Y-m-d H:i:s', time() - 20 * DAY_IN_SECONDS ) ),
+			)
+		);
+
+		update_option( self::OPTION_NAME, array( 'retention_days' => 0 ) );
+		UserWatcher::prune();
+		Assert::assertSame( 2, LogTable::query()['total'], 'Zero days keeps everything.' );
+
+		update_option( self::OPTION_NAME, array( 'retention_days' => 30 ) );
+		UserWatcher::prune();
+		Assert::assertSame( 1, LogTable::query()['total'] );
+
+		update_option( self::OPTION_NAME, array( 'retention_days' => 'abc' ) );
+		Assert::assertSame( UserWatcher::DEFAULT_RETENTION_DAYS, UserWatcher::get_retention_days() );
+	}
+
+	/**
+	 * A WP-CLI command line is stored without the secrets that can be recognised in it.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function command_lines_are_stored_without_secrets( IntegrationTester $i ): void {
+		$stored = RequestSnapshot::describe_command(
+			array(
+				'--user=john_doe',
+				'post',
+				'create',
+				'--post_title=A title',
+				'--meta_input={"stripe_secret_key":"made-up-secret-one","colour":"blue"}',
+				'--user_pass=made-up-secret-two',
+			)
+		);
+		Assert::assertStringNotContainsString( 'made-up-secret', $stored );
+		Assert::assertStringContainsString( '--post_title=A title', $stored );
+		Assert::assertStringContainsString( 'blue', $stored );
+
+		$stored = RequestSnapshot::describe_command( array( 'option', 'update', 'some_api_key', 'made-up-secret-three', '--autoload=no' ) );
+		Assert::assertSame( 'option update some_api_key ' . Sanitizer::REDACTED . ' --autoload=no', $stored );
+	}
+
+	/**
+	 * A revision repeats the content of its post, so its content is stored as a length and a
+	 * hash, when it is created and when an autosave changes it.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function revision_content_is_not_stored_again( IntegrationTester $i ): void {
+		$recorder = $this->start_recorder();
+		$post_id  = (int) wp_insert_post( array( 'post_title' => 'A post with a revision' ) );
+
+		wp_set_current_user( $this->watched_id );
+		$revision_id = (int) wp_insert_post(
+			array(
+				'post_type'    => 'revision',
+				'post_status'  => 'inherit',
+				'post_parent'  => $post_id,
+				'post_content' => 'The first draft of the content.',
+			)
+		);
+		wp_update_post(
+			array(
+				'ID'           => $revision_id,
+				'post_content' => 'The second draft of the content.',
+			)
+		);
+		$recorder->flush();
+		wp_delete_post( $post_id, true );
+
+		$json = (string) wp_json_encode( $this->get_entries( '', (string) $revision_id ) );
+		Assert::assertStringNotContainsString( 'draft of the content', $json );
+		Assert::assertStringContainsString( sha1( 'The second draft of the content.' ), $json );
 	}
 
 	/**

@@ -77,17 +77,7 @@ class Content extends AbstractListener {
 		}
 
 		if ( ! $update || null === $post_before ) {
-			$fields = self::get_post_fields( $post );
-			if ( 'revision' === $post->post_type ) {
-				// A revision repeats the content of the post it belongs to, whose own change is
-				// recorded in full, so the content is stored as its length and a hash.
-				$fields['post_content'] = array(
-					'bytes' => strlen( $post->post_content ),
-					'sha1'  => sha1( $post->post_content ),
-				);
-			}
-
-			$this->recorder->record( 'post.created', 'post', $post_id, self::sanitize_fields( $fields ) );
+			$this->recorder->record( 'post.created', 'post', $post_id, self::sanitize_fields( self::get_post_fields( $post ) ) );
 			return;
 		}
 
@@ -321,7 +311,18 @@ class Content extends AbstractListener {
 	 * @return  array<string, mixed>
 	 */
 	private static function get_post_fields( \WP_Post $post ): array {
-		return array_diff_key( get_object_vars( $post ), array_flip( array( 'ID', 'filter', 'post_modified', 'post_modified_gmt' ) ) );
+		$fields = array_diff_key( get_object_vars( $post ), array_flip( array( 'ID', 'filter', 'post_modified', 'post_modified_gmt' ) ) );
+
+		// A revision or an autosave repeats the content of the post it belongs to, whose own
+		// change is recorded in full, so its content is stored as a length and a hash.
+		if ( 'revision' === $post->post_type ) {
+			$fields['post_content'] = array(
+				'bytes' => strlen( $post->post_content ),
+				'sha1'  => sha1( $post->post_content ),
+			);
+		}
+
+		return $fields;
 	}
 
 	/**

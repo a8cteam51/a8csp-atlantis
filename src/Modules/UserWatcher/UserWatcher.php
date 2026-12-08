@@ -96,7 +96,7 @@ class UserWatcher extends AbstractModule {
 	 */
 	public function set_enabled( bool $enabled ): true|\WP_Error {
 		if ( self::is_locked() ) {
-			return self::get_locked_error();
+			return self::refuse( $enabled ? 'enable' : 'disable' );
 		}
 		if ( $enabled && null === self::get_watched_user() ) {
 			return new \WP_Error(
@@ -124,6 +124,10 @@ class UserWatcher extends AbstractModule {
 		// that what was recorded does not outlive the time it was meant to be kept for.
 		add_action( self::PRUNE_HOOK, array( self::class, 'prune' ) );
 
+		// A deleted user is forgotten even while the module is off, so that switching it back on
+		// cannot start watching whoever is given the same ID next.
+		add_action( 'deleted_user', array( self::class, 'stop_watching_deleted_user' ) );
+
 		parent::maybe_initialize();
 	}
 
@@ -144,7 +148,6 @@ class UserWatcher extends AbstractModule {
 		}
 
 		add_action( 'init', array( self::class, 'prepare_log' ) );
-		add_action( 'deleted_user', array( self::class, 'stop_watching_deleted_user' ) );
 
 		( new Recorder( $user_id ) )->initialize();
 	}
@@ -262,8 +265,11 @@ class UserWatcher extends AbstractModule {
 
 		// The watched user may be the one deleting the account, which is otherwise refused.
 		self::$forgetting = true;
-		update_option( self::get_option_name(), $settings );
-		self::$forgetting = false;
+		try {
+			update_option( self::get_option_name(), $settings );
+		} finally {
+			self::$forgetting = false;
+		}
 	}
 
 	/**
@@ -297,14 +303,19 @@ class UserWatcher extends AbstractModule {
 	}
 
 	/**
-	 * Returns the error given to the watched account when it tries to change the settings.
+	 * Refuses the watched account a change to the watching: has the attempt recorded, and returns
+	 * the error to give back.
 	 *
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
+	 * @param   string $attempted A word for what was tried, e.g. `disable`.
+	 *
 	 * @return  \WP_Error
 	 */
-	public static function get_locked_error(): \WP_Error {
+	public static function refuse( string $attempted ): \WP_Error {
+		do_action( 'a8csp_atlantis_user_watcher_change_refused', $attempted );
+
 		return new \WP_Error( 'a8csp_atlantis_watched_user_cannot_change', __( 'The account being watched cannot change the User Watcher settings.', 'a8csp-atlantis' ) );
 	}
 
@@ -339,7 +350,29 @@ class UserWatcher extends AbstractModule {
 	public static function get_retention_days(): int {
 		$settings = a8csp_atlantis_get_module_settings( self::NAME );
 
-		return absint( $settings['retention_days'] ?? self::DEFAULT_RETENTION_DAYS );
+		return self::normalize_settings( $settings )['retention_days'];
+	}
+
+	/**
+	 * Returns settings in the one shape they are compared and reported in, whatever wrote them.
+	 * A number of days that is missing or is not a number becomes the default.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   mixed $settings The settings as stored or as about to be stored.
+	 *
+	 * @return  array{enabled: string, user_id: int, retention_days: int}
+	 */
+	public static function normalize_settings( mixed $settings ): array {
+		$settings = is_array( $settings ) ? $settings : array();
+		$days     = $settings['retention_days'] ?? null;
+
+		return array(
+			'enabled'        => '1' === (string) ( $settings['enabled'] ?? '0' ) ? '1' : '0',
+			'user_id'        => absint( $settings['user_id'] ?? 0 ),
+			'retention_days' => is_numeric( $days ) ? absint( $days ) : self::DEFAULT_RETENTION_DAYS,
+		);
 	}
 
 	/**
@@ -382,7 +415,7 @@ class UserWatcher extends AbstractModule {
 	 */
 	public static function set_watched_user( string $identifier ): \WP_User|\WP_Error {
 		if ( self::is_locked() ) {
-			return self::get_locked_error();
+			return self::refuse( 'set-user' );
 		}
 
 		$user = self::find_user( $identifier );

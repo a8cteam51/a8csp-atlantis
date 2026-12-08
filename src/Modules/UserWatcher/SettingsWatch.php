@@ -57,7 +57,10 @@ class SettingsWatch {
 		add_filter( "pre_update_option_{$option}", Recorder::guard( $this->refuse_settings_change( ... ) ), 10, 2 );
 		add_action( "update_option_{$option}", Recorder::guard( $this->record_settings_change( ... ) ), 10, 2 );
 		add_action( 'delete_option', Recorder::guard( $this->before_settings_deleted( ... ) ) );
-		add_action( "delete_option_{$option}", Recorder::guard( $this->settings_deleted( ... ) ), 10, 0 );
+		// After the listener that records the deletion, so that the log reads in the order things
+		// happened: deleted, then put back.
+		add_action( 'deleted_option', Recorder::guard( $this->settings_deleted( ... ) ), 20 );
+		add_action( 'a8csp_atlantis_user_watcher_change_refused', Recorder::guard( $this->record_refusal( ... ) ) );
 	}
 
 	// endregion
@@ -77,17 +80,43 @@ class SettingsWatch {
 	 * @return  mixed
 	 */
 	private function refuse_settings_change( mixed $value, mixed $old_value ): mixed {
-		if ( ! $this->recorder->is_watching() || UserWatcher::is_forgetting_user() || $value === $old_value ) {
+		if ( ! $this->recorder->is_watching() || UserWatcher::is_forgetting_user() ) {
 			return $value;
 		}
 
-		$this->recorder->note( 'watcher.change_refused', 'user', $this->user_id, array( 'attempted' => Sanitizer::value( $value ) ) );
+		// The shared modules screen saves every module's settings at once. Saving it with these
+		// settings as they are is not an attempt to change them, even when the stored copy is
+		// written a little differently.
+		if ( UserWatcher::normalize_settings( $value ) === UserWatcher::normalize_settings( $old_value ) ) {
+			return $old_value;
+		}
 
-		if ( function_exists( 'add_settings_error' ) ) {
-			add_settings_error( UserWatcher::get_option_name(), 'refused', __( 'User Watcher: the account being watched cannot change these settings.', 'a8csp-atlantis' ) );
+		// The settings stay as they were even if the attempt cannot be recorded.
+		try {
+			$this->record_refusal( Sanitizer::value( $value ) );
+
+			if ( function_exists( 'add_settings_error' ) ) {
+				add_settings_error( UserWatcher::get_option_name(), 'refused', __( 'User Watcher: the account being watched cannot change these settings.', 'a8csp-atlantis' ) );
+			}
+		} catch ( \Throwable ) {
+			return $old_value;
 		}
 
 		return $old_value;
+	}
+
+	/**
+	 * Records that the watched user tried to change the watching and was refused.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   mixed $attempted What was tried: the settings that would have been stored, or a word for the action.
+	 *
+	 * @return  void
+	 */
+	private function record_refusal( mixed $attempted ): void {
+		$this->recorder->note( 'watcher.change_refused', 'user', $this->user_id, array( 'attempted' => $attempted ) );
 	}
 
 	/**
@@ -113,9 +142,14 @@ class SettingsWatch {
 	 * @since   1.7.0
 	 * @version 1.7.0
 	 *
+	 * @param   string $option The option that was deleted.
+	 *
 	 * @return  void
 	 */
-	private function settings_deleted(): void {
+	private function settings_deleted( string $option ): void {
+		if ( UserWatcher::get_option_name() !== $option ) {
+			return;
+		}
 		if ( null === $this->deleted_settings ) {
 			$this->recorder->note( 'watcher.settings_deleted', 'user', get_current_user_id() );
 			return;
@@ -124,7 +158,7 @@ class SettingsWatch {
 		add_option( UserWatcher::get_option_name(), $this->deleted_settings );
 		$this->deleted_settings = null;
 
-		$this->recorder->note( 'watcher.change_refused', 'user', $this->user_id, array( 'attempted' => 'delete' ) );
+		$this->record_refusal( 'delete' );
 	}
 
 	/**
