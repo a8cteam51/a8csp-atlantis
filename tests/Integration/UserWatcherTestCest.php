@@ -8,6 +8,7 @@ declare(strict_types=1);
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\LogTable;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\Recorder;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\Sanitizer;
+use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\SettingsScreen;
 use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\UserWatcher;
 use PHPUnit\Framework\Assert;
 use Tests\Support\IntegrationTester;
@@ -159,7 +160,7 @@ class UserWatcherTestCest {
 	public function settings_form_is_sanitized( IntegrationTester $i ): void {
 		update_option( self::OPTION_NAME, array( 'enabled' => '0' ) );
 
-		$saved = UserWatcher::sanitize_settings(
+		$saved = SettingsScreen::sanitize_settings(
 			array(
 				'enabled' => '1',
 				'user_id' => '0',
@@ -169,7 +170,7 @@ class UserWatcherTestCest {
 		Assert::assertSame( 0, $saved['user_id'] );
 		Assert::assertSame( UserWatcher::DEFAULT_RETENTION_DAYS, $saved['retention_days'] );
 
-		$saved = UserWatcher::sanitize_settings(
+		$saved = SettingsScreen::sanitize_settings(
 			array(
 				'enabled'        => '1',
 				'user_id'        => (string) $this->watched_id,
@@ -181,7 +182,7 @@ class UserWatcherTestCest {
 		Assert::assertSame( 14, $saved['retention_days'] );
 
 		update_option( self::OPTION_NAME, $saved );
-		$saved = UserWatcher::sanitize_settings(
+		$saved = SettingsScreen::sanitize_settings(
 			array(
 				'enabled' => '1',
 				'user_id' => '999999999',
@@ -190,7 +191,7 @@ class UserWatcherTestCest {
 		Assert::assertSame( $this->watched_id, $saved['user_id'], 'A user who does not exist keeps the stored one.' );
 		Assert::assertSame( 14, $saved['retention_days'], 'A save without the field keeps the stored number of days.' );
 
-		$saved = UserWatcher::sanitize_settings(
+		$saved = SettingsScreen::sanitize_settings(
 			array(
 				'enabled' => '0',
 				'user_id' => $this->other_id,
@@ -427,6 +428,32 @@ class UserWatcherTestCest {
 	}
 
 	/**
+	 * The recorder writes what it collected when the request ends, without being asked to. The
+	 * other tests ask it to, so this one checks the hook that does it in a real request.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function the_log_is_written_when_the_request_ends( IntegrationTester $i ): void {
+		global $wp_filter;
+
+		$before = count( $wp_filter['shutdown']->callbacks[ PHP_INT_MAX ] ?? array() );
+		$this->start_recorder();
+		Assert::assertSame( $before + 1, count( $wp_filter['shutdown']->callbacks[ PHP_INT_MAX ] ?? array() ) );
+
+		wp_set_current_user( $this->watched_id );
+		update_option( 'a8csp_test_watcher_option', 'one' );
+		delete_option( 'a8csp_test_watcher_option' );
+
+		// Run only the callback this recorder added, as the end of the request would.
+		$callbacks = $wp_filter['shutdown']->callbacks[ PHP_INT_MAX ];
+		call_user_func( end( $callbacks )['function'] );
+
+		Assert::assertSame( array( 'option.added', 'option.deleted', 'request' ), array_column( $this->get_entries(), 'event' ) );
+	}
+
+	/**
 	 * The request itself is recorded once at the end, and only if the watched user was seen.
 	 *
 	 * @param IntegrationTester $i Tester instance.
@@ -473,6 +500,14 @@ class UserWatcherTestCest {
 		$entries = $this->get_entries();
 		Assert::assertSame( array( 'auth.login', 'auth.login_failed' ), array_column( $entries, 'event' ) );
 		Assert::assertSame( 'incorrect_password', $entries[1]['data']['error'] );
+
+		// Logging in does not make the user the current user, but the request is still theirs.
+		$_SERVER['REMOTE_ADDR'] = '192.0.2.10';
+		$recorder->finish();
+		unset( $_SERVER['REMOTE_ADDR'] );
+		$request = $this->get_entries( 'request' )[0]['data'];
+		Assert::assertSame( '192.0.2.10', $request['ip'] );
+		Assert::assertArrayNotHasKey( 'made_by_user', $request );
 
 		do_action( 'after_password_reset', $other, 'made-up-new-password' );
 		do_action( 'after_password_reset', $watched, 'made-up-new-password' );
@@ -564,6 +599,54 @@ class UserWatcherTestCest {
 		Assert::assertSame( array( 'watcher.settings_changed' ), array_column( $entries, 'event' ) );
 		Assert::assertSame( (string) $this->other_id, $entries[0]['object_id'], 'The entry names who made the change.' );
 		Assert::assertSame( $this->watched_id, $entries[0]['data']['old']['user_id'] );
+	}
+
+	/**
+	 * The account being watched cannot switch the watching off, choose somebody else, or delete
+	 * the settings. Somebody else can.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function the_watched_account_cannot_change_the_settings( IntegrationTester $i ): void {
+		$settings = array(
+			'enabled'        => '1',
+			'user_id'        => $this->watched_id,
+			'retention_days' => 30,
+		);
+		update_option( self::OPTION_NAME, $settings );
+		$recorder = $this->start_recorder();
+		$module   = new UserWatcher();
+
+		wp_set_current_user( $this->watched_id );
+		update_option( self::OPTION_NAME, array( 'enabled' => '0' ) + $settings );
+		update_option( self::OPTION_NAME, array( 'retention_days' => 1 ) + $settings );
+		delete_option( self::OPTION_NAME );
+		Assert::assertSame( $settings, get_option( self::OPTION_NAME ) );
+
+		$disabled = $module->set_enabled( false );
+		Assert::assertInstanceOf( WP_Error::class, $disabled );
+		Assert::assertSame( 'a8csp_atlantis_watched_user_cannot_change', $disabled->get_error_code() );
+		Assert::assertInstanceOf( WP_Error::class, UserWatcher::set_watched_user( (string) $this->other_id ) );
+		$recorder->flush();
+		Assert::assertCount( 3, $this->get_entries( 'watcher.change_refused' ) );
+
+		$status = UserWatcher::get_status();
+		Assert::assertTrue( $status['recording'] );
+		Assert::assertArrayHasKey( 'table_rows', $status );
+		Assert::assertArrayHasKey( 'table_bytes', $status );
+
+		wp_set_current_user( $this->other_id );
+		Assert::assertTrue( $module->set_enabled( false ) );
+		Assert::assertSame( '0', get_option( self::OPTION_NAME )['enabled'] );
+		Assert::assertFalse( UserWatcher::get_status()['recording'] );
+
+		// The watched user may be the one deleting the account, and then the module lets go.
+		update_option( self::OPTION_NAME, $settings );
+		wp_set_current_user( $this->watched_id );
+		UserWatcher::stop_watching_deleted_user( $this->watched_id );
+		Assert::assertSame( 0, get_option( self::OPTION_NAME )['user_id'] );
 	}
 
 	/**

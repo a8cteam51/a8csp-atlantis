@@ -93,7 +93,8 @@ All modules extend `AbstractModule`:
 - Listeners are called through `Recorder::guard()`, which coerces arguments the way WordPress does. Core passes many IDs as numeric strings, so never call a listener directly from a strict-types file.
 - Anything anybody can trigger without being the watched user (a failed login, a password reset) must stay small and limited in number, and must not record that person's request.
 - Old entries are deleted by the daily `a8csp_atlantis_user_watcher_prune` event, in batches, whether or not the module is on. Do not delete or count rows inside a request by the watched user.
-- The log stays on the site. Nothing in the module may send it anywhere.
+- The watched account cannot change the module's settings while the module is on (`UserWatcher::is_locked()`); any new way of changing them must check it.
+- The log stays on the site. Nothing in the module may send it anywhere. The status REST payload reports only `recording` and the size of the log table.
 
 ### Managed Sites
 

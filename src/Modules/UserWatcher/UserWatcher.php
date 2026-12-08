@@ -3,7 +3,6 @@
 namespace A8C\SpecialProjects\Atlantis\Modules\UserWatcher;
 
 use A8C\SpecialProjects\Atlantis\Modules\AbstractModule;
-use A8C\SpecialProjects\Atlantis\Settings;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -53,6 +52,16 @@ class UserWatcher extends AbstractModule {
 	 */
 	public const PRUNE_HOOK = 'a8csp_atlantis_user_watcher_prune';
 
+	/**
+	 * Whether the module is in the middle of forgetting a watched user who has been deleted.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var bool
+	 */
+	private static bool $forgetting = false;
+
 	// endregion
 
 	// region INHERITED METHODS
@@ -86,6 +95,9 @@ class UserWatcher extends AbstractModule {
 	 * @version 1.7.0
 	 */
 	public function set_enabled( bool $enabled ): true|\WP_Error {
+		if ( self::is_locked() ) {
+			return self::get_locked_error();
+		}
 		if ( $enabled && null === self::get_watched_user() ) {
 			return new \WP_Error(
 				'a8csp_atlantis_no_watched_user',
@@ -162,23 +174,7 @@ class UserWatcher extends AbstractModule {
 	 * @version 1.7.0
 	 */
 	public function register_settings(): void {
-		$option_name = a8csp_atlantis_generate_module_settings_key( self::NAME );
-		$section     = "{$option_name}_section";
-		$page        = 'a8csp-atlantis-modules';
-
-		register_setting(
-			Settings::MODULES_OPTION_GROUP,
-			$option_name,
-			array(
-				'capability'        => Settings::MANAGE_MODULES_CAP,
-				'sanitize_callback' => array( self::class, 'sanitize_settings' ),
-			)
-		);
-
-		add_settings_section( $section, self::NAME, $this->render_section( ... ), $page );
-		add_settings_field( "{$option_name}_enabled", __( 'Enabled', 'a8csp-atlantis' ), $this->render_enabled_field( ... ), $page, $section );
-		add_settings_field( "{$option_name}_user", __( 'User to watch', 'a8csp-atlantis' ), $this->render_user_field( ... ), $page, $section, array( 'label_for' => "{$option_name}_user" ) );
-		add_settings_field( "{$option_name}_retention_days", __( 'Keep entries for', 'a8csp-atlantis' ), $this->render_retention_field( ... ), $page, $section, array( 'label_for' => "{$option_name}_retention_days" ) );
+		( new SettingsScreen( $this ) )->register();
 	}
 
 	// endregion
@@ -263,7 +259,73 @@ class UserWatcher extends AbstractModule {
 
 		$settings['user_id'] = 0;
 		$settings['enabled'] = '0';
-		update_option( a8csp_atlantis_generate_module_settings_key( self::NAME ), $settings );
+
+		// The watched user may be the one deleting the account, which is otherwise refused.
+		self::$forgetting = true;
+		update_option( self::get_option_name(), $settings );
+		self::$forgetting = false;
+	}
+
+	/**
+	 * Checks whether the module is forgetting a watched user who has been deleted.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  bool
+	 */
+	public static function is_forgetting_user(): bool {
+		return self::$forgetting;
+	}
+
+	/**
+	 * Checks whether the settings are locked for the current user: the module is on and the
+	 * current user is the one being watched. The account being watched cannot switch the watching
+	 * off, choose somebody else, or change how long entries are kept.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  bool
+	 */
+	public static function is_locked(): bool {
+		$settings = a8csp_atlantis_get_module_settings( self::NAME );
+		$user_id  = absint( $settings['user_id'] ?? 0 );
+		$user     = $GLOBALS['current_user'] ?? null;
+
+		return '1' === (string) ( $settings['enabled'] ?? '0' ) && 0 !== $user_id && $user instanceof \WP_User && (int) $user->ID === $user_id;
+	}
+
+	/**
+	 * Returns the error given to the watched account when it tries to change the settings.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  \WP_Error
+	 */
+	public static function get_locked_error(): \WP_Error {
+		return new \WP_Error( 'a8csp_atlantis_watched_user_cannot_change', __( 'The account being watched cannot change the User Watcher settings.', 'a8csp-atlantis' ) );
+	}
+
+	/**
+	 * Returns what fleet tooling is told about the module: whether anything is being recorded,
+	 * and roughly how large the log is. It says nothing about who is watched or what is in the log.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @return  array{recording: bool, table_rows: int, table_bytes: int}
+	 */
+	public static function get_status(): array {
+		$settings = a8csp_atlantis_get_module_settings( self::NAME );
+		$size     = LogTable::get_size();
+
+		return array(
+			'recording'   => '1' === (string) ( $settings['enabled'] ?? '0' ) && null !== self::get_watched_user(),
+			'table_rows'  => $size['rows'],
+			'table_bytes' => $size['bytes'],
+		);
 	}
 
 	/**
@@ -319,6 +381,10 @@ class UserWatcher extends AbstractModule {
 	 * @return  \WP_User|\WP_Error The user now being watched, or an error if there is no such user.
 	 */
 	public static function set_watched_user( string $identifier ): \WP_User|\WP_Error {
+		if ( self::is_locked() ) {
+			return self::get_locked_error();
+		}
+
 		$user = self::find_user( $identifier );
 		if ( null === $user ) {
 			return new \WP_Error(
@@ -340,162 +406,7 @@ class UserWatcher extends AbstractModule {
 		return $user;
 	}
 
-	/**
-	 * Sanitizes the module settings on save.
-	 *
-	 * Registered as the option's `sanitize_callback`, so it sees every save: the settings form
-	 * and programmatic ones alike. A user who does not exist keeps the one already stored, and
-	 * the module cannot be switched on without a user.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @param   mixed $input The raw option value.
-	 *
-	 * @return  array{enabled: string, user_id: int, retention_days: int}
-	 */
-	public static function sanitize_settings( mixed $input ): array {
-		$input  = is_array( $input ) ? $input : array();
-		$stored = a8csp_atlantis_get_module_settings( self::NAME );
-
-		$stored_user_id = absint( $stored['user_id'] ?? 0 );
-		$user_id        = absint( $input['user_id'] ?? 0 );
-		if ( 0 !== $user_id && $user_id !== $stored_user_id && false === get_userdata( $user_id ) ) {
-			$user_id = $stored_user_id;
-			self::add_settings_error( 'unknown_user', __( 'User Watcher: the selected user does not exist, so the user to watch was not changed.', 'a8csp-atlantis' ) );
-		}
-
-		$enabled = '1' === (string) ( $input['enabled'] ?? '0' ) ? '1' : '0';
-		if ( '1' === $enabled && 0 === $user_id ) {
-			$enabled = '0';
-			self::add_settings_error( 'no_user', __( 'User Watcher: select a user to watch before enabling the module.', 'a8csp-atlantis' ) );
-		}
-
-		return array(
-			'enabled'        => $enabled,
-			'user_id'        => $user_id,
-			// A field left empty keeps the number of days there was, not "forever".
-			'retention_days' => absint( is_numeric( $input['retention_days'] ?? null ) ? $input['retention_days'] : ( $stored['retention_days'] ?? self::DEFAULT_RETENTION_DAYS ) ),
-		);
-	}
-
-	/**
-	 * Shows a message on the settings screen after a save. The settings API that carries it is
-	 * only loaded in the admin, and a save from anywhere else has nobody to show it to.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @param   string $code    A slug for the message.
-	 * @param   string $message The message.
-	 *
-	 * @return  void
-	 */
-	private static function add_settings_error( string $code, string $message ): void {
-		if ( function_exists( 'add_settings_error' ) ) {
-			add_settings_error( a8csp_atlantis_generate_module_settings_key( self::NAME ), $code, $message );
-		}
-	}
-
 	// endregion
-
-	// region HOOKS
-
-	/**
-	 * Renders the settings section's introduction.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @return  void
-	 */
-	private function render_section(): void {
-		// The modules screen is not under Settings, so nothing else prints what a save reported.
-		settings_errors( a8csp_atlantis_generate_module_settings_key( self::NAME ) );
-
-		echo wp_kses_post( wpautop( $this->get_description() ) );
-
-		if ( $this->is_active() && null === self::get_watched_user() ) {
-			echo '<p><strong>' . esc_html__( 'The module is enabled but nothing is being recorded: no user is selected, or the selected user no longer exists.', 'a8csp-atlantis' ) . '</strong></p>';
-		}
-
-		if ( LogTable::is_installed() ) {
-			printf(
-				'<p><a href="%s">%s</a></p>',
-				esc_url( admin_url( 'admin.php?page=' . LogScreen::PAGE_SLUG ) ),
-				esc_html__( 'View the log', 'a8csp-atlantis' )
-			);
-		}
-	}
-
-	/**
-	 * Renders the Enabled checkbox.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @return  void
-	 */
-	private function render_enabled_field(): void {
-		printf(
-			'<input type="checkbox" name="%s[enabled]" value="1" %s />',
-			esc_attr( a8csp_atlantis_generate_module_settings_key( self::NAME ) ),
-			checked( $this->is_active(), true, false )
-		);
-	}
-
-	/**
-	 * Renders the list of users to choose the watched user from.
-	 *
-	 * Only accounts that can edit content are listed, so that the list stays short on sites with
-	 * very many subscribers or customers. The user already being watched is always listed.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @return  void
-	 */
-	private function render_user_field(): void {
-		$option_name = a8csp_atlantis_generate_module_settings_key( self::NAME );
-		$settings    = a8csp_atlantis_get_module_settings( self::NAME );
-
-		wp_dropdown_users(
-			array(
-				'name'              => $option_name . '[user_id]',
-				'id'                => $option_name . '_user',
-				'selected'          => absint( $settings['user_id'] ?? 0 ),
-				'include_selected'  => true,
-				'show'              => 'display_name_with_login',
-				'show_option_none'  => __( '— Nobody —', 'a8csp-atlantis' ),
-				'option_none_value' => 0,
-				'capability'        => 'edit_posts',
-			)
-		);
-		echo '<p class="description">' . wp_kses(
-			__( 'Accounts that can edit content are listed. To watch any other account, use <code>wp atlantis module user-watcher set-user</code>.', 'a8csp-atlantis' ),
-			array( 'code' => array() )
-		) . '</p>';
-	}
-
-	/**
-	 * Renders the field for the number of days entries are kept.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @return  void
-	 */
-	private function render_retention_field(): void {
-		$option_name = a8csp_atlantis_generate_module_settings_key( self::NAME );
-
-		printf(
-			'<input type="number" class="small-text" min="0" step="1" id="%1$s_retention_days" name="%1$s[retention_days]" value="%2$d" /> %3$s',
-			esc_attr( $option_name ),
-			absint( self::get_retention_days() ),
-			esc_html__( 'days', 'a8csp-atlantis' )
-		);
-		echo '<p class="description">' . esc_html__( 'Older entries are deleted. Enter 0 to keep everything.', 'a8csp-atlantis' ) . '</p>';
-	}
 
 	// endregion
 }

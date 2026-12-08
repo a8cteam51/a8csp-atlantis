@@ -255,7 +255,10 @@ GET /wp-json/a8csp-atlantis/v1/status
 The payload includes the plugin version, whether the site is managed, registered
 module states, and the stored message count when the Messages table exists. The
 Autoupdates entry reports whether a centralized settings endpoint is configured
-(never the URL itself) and whether the site is currently failing closed.
+(never the URL itself) and whether the site is currently failing closed. The
+User Watcher entry reports whether it is recording and roughly how large its log
+table is (`table_rows`, `table_bytes`), never who is watched or what was
+recorded.
 
 A force-update-check REST endpoint, also gated on `manage_options`, lets fleet
 tooling make the site re-detect a just-published plugin

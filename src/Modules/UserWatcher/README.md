@@ -47,7 +47,7 @@ happened in, a UTC time and a JSON document with the detail.
 | ----- | -------- |
 | `request` | One per request: the URL and query, method, kind of request (admin, REST, AJAX, XML-RPC, front end, login, WP-CLI), response status, IP address, user agent, referring path, how the account authenticated (cookie, or which application password), the submitted form fields or JSON body, the names of uploaded file fields, the duration and how many other entries the request produced. For WP-CLI, the command line. |
 | `auth.login`, `auth.login_failed`, `auth.logout` | Logging in to the watched account, failed attempts to, and logging out. |
-| `watcher.settings_changed`, `watcher.settings_deleted`, `watcher.log_cleared` | A change to this module's own settings, or the log being emptied, by anybody. The entry names the user who did it. |
+| `watcher.settings_changed`, `watcher.settings_deleted`, `watcher.log_cleared`, `watcher.change_refused` | A change to this module's own settings, or the log being emptied, by anybody; the entry names the user who did it. And the watched account trying to change the settings, which is refused. |
 | `option.added`, `option.updated`, `option.deleted` | The option name with the value before and after. |
 | `post.created`, `post.updated`, `post.deleted` | Posts of every type: pages, media, menu items, templates, revisions. An update lists each field that changed, with the value before and after. Moving a post to the trash is an update of its status. |
 | `meta.added`, `meta.updated`, `meta.deleted` | Post, user, term and comment meta, with the value before and after. |
@@ -159,11 +159,16 @@ by request is not.
 
 ## Limits worth knowing
 
-- The log is only as trustworthy as the watched account's permissions allow. An
-  administrator can switch the module off, shorten how long entries are kept, or
-  change the database through a plugin. A change to the module's own settings
-  is recorded as `watcher.settings_changed`, whoever makes it, and so is
-  emptying the log.
+- The account being watched cannot change the module's settings while the
+  module is on: not from the settings screen, not with WP-CLI as that user, and
+  not by updating or deleting the option. The attempt is recorded as
+  `watcher.change_refused`. To switch the module off or choose somebody else,
+  use a different account, or WP-CLI without `--user`.
+- That is a guard against an agent doing it in passing, not against a
+  determined administrator, who can still change the database through a plugin.
+  The log is only as trustworthy as the watched account's permissions allow.
+- A change to the module's own settings by anybody else is recorded as
+  `watcher.settings_changed`, and so is emptying the log.
 - If the watched user is deleted, the module forgets the user and switches
   itself off, so that a new account given the same ID is not watched by
   mistake.

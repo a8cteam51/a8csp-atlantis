@@ -96,6 +96,17 @@ class Recorder {
 	private bool $logged_out = false;
 
 	/**
+	 * Whether the watched user logged in during this request. Logging in does not make the user
+	 * the current user until the next request.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var bool
+	 */
+	private bool $logged_in = false;
+
+	/**
 	 * The site the request started on, on a multisite network.
 	 *
 	 * @since   1.7.0
@@ -173,11 +184,9 @@ class Recorder {
 		add_action( 'wp_logout', self::guard( $this->record_logout( ... ) ) );
 		add_action( 'after_password_reset', self::guard( $this->record_password_reset( ... ) ) );
 
-		// Whoever changes or deletes the module's own settings, the log says so.
-		$option = UserWatcher::get_option_name();
-		add_action( "update_option_{$option}", self::guard( $this->record_settings_change( ... ) ), 10, 2 );
-		add_action( "delete_option_{$option}", self::guard( fn() => $this->add( 'watcher.settings_deleted', 'user', get_current_user_id() ) ), 10, 0 );
 		add_action( 'shutdown', self::guard( $this->finish( ... ) ), PHP_INT_MAX );
+
+		( new SettingsWatch( $this, $this->user_id ) )->register();
 
 		// Another plugin may have set the current user before this one loaded.
 		$this->maybe_start();
@@ -251,6 +260,24 @@ class Recorder {
 	}
 
 	/**
+	 * Records something whoever the current user is. For the few things that concern the watched
+	 * user without being done by them, such as a change to the watching itself.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @param   string               $event       What happened.
+	 * @param   string               $object_type The kind of thing it happened to.
+	 * @param   string|int           $object_id   Which one.
+	 * @param   array<string, mixed> $data        The detail. Values must already be sanitized.
+	 *
+	 * @return  void
+	 */
+	public function note( string $event, string $object_type = '', string|int $object_id = '', array $data = array() ): void {
+		$this->add( $event, $object_type, $object_id, $data );
+	}
+
+	/**
 	 * Writes the collected entries to the log table.
 	 *
 	 * @since   1.7.0
@@ -294,12 +321,11 @@ class Recorder {
 		// Some code makes another user the current one for a moment, to send them an email in
 		// their own language for instance. If that is all that happened, the request is somebody
 		// else's: it is recorded only if something was done meanwhile, and then without the
-		// details of the person who made it.
-		$own_request = $this->is_watching() || $this->logged_out;
-		if ( ! $own_request && 0 === $this->recorded ) {
-			return;
-		}
-		if ( $own_request && 0 === $this->recorded && RequestSnapshot::is_background_noise() ) {
+		// details of the person who made it. A request of the watched user's own is always
+		// recorded, unless it is one a browser makes by itself and nothing came of it.
+		$own_request = $this->is_watching() || $this->logged_in || $this->logged_out;
+		$worthwhile  = $own_request ? ! RequestSnapshot::is_background_noise() : false;
+		if ( 0 === $this->recorded && ! $worthwhile ) {
 			return;
 		}
 
@@ -361,6 +387,7 @@ class Recorder {
 		}
 
 		$this->start();
+		$this->logged_in = true;
 		$this->add( 'auth.login', 'user', $this->user_id, array( 'user_login' => $user_login ) );
 	}
 
@@ -424,29 +451,6 @@ class Recorder {
 		if ( $this->user_id === (int) $user->ID ) {
 			$this->add( 'user.password_reset', 'user', $this->user_id, RequestSnapshot::capture_origin() );
 		}
-	}
-
-	/**
-	 * Records a change to the module's own settings, whoever makes it.
-	 *
-	 * @since   1.7.0
-	 * @version 1.7.0
-	 *
-	 * @param   mixed $old_value The settings before.
-	 * @param   mixed $new_value The settings after, or null when they were deleted.
-	 *
-	 * @return  void
-	 */
-	private function record_settings_change( mixed $old_value, mixed $new_value ): void {
-		$this->add(
-			'watcher.settings_changed',
-			'user',
-			get_current_user_id(),
-			array(
-				'old' => Sanitizer::value( $old_value ),
-				'new' => Sanitizer::value( $new_value ),
-			)
-		);
 	}
 
 	// endregion

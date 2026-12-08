@@ -7,6 +7,7 @@ use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\AutoUpdatePluginsFilter;
 use A8C\SpecialProjects\Atlantis\Modules\Autoupdates\PluginPairs;
 use A8C\SpecialProjects\Atlantis\Modules\BotProtection\BotProtection;
 use A8C\SpecialProjects\Atlantis\Modules\Messages\CustomTable;
+use A8C\SpecialProjects\Atlantis\Modules\UserWatcher\UserWatcher;
 use A8C\SpecialProjects\Atlantis\Plugin;
 
 defined( 'ABSPATH' ) || exit;
@@ -135,6 +136,12 @@ class Status_Controller {
 			$modules['bot-protection']['wp_cloud']          = BotProtection::is_wp_cloud();
 			$modules['bot-protection']['mu_plugin_present'] = BotProtection::is_mu_plugin_present();
 			$modules['bot-protection']['environment']       = \wp_get_environment_type();
+		}
+
+		// User Watcher is off unless somebody chose a user for it. `recording` says whether it is
+		// writing its log, and the size of the log table shows where one is growing.
+		if ( isset( $modules['user-watcher'] ) ) {
+			$modules['user-watcher'] += UserWatcher::get_status();
 		}
 
 		return \rest_ensure_response(
