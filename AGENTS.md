@@ -12,6 +12,7 @@ This file provides AI coding assistants with the context they need to work effec
 - Tracking integrations (WooCommerce, Sensei, Bilmur).
 - Colophon utilities (credits action + shortcodes).
 - Force Update Check (on-demand plugin update-check refresh, exposed as a REST endpoint for fleet tooling).
+- File Hashes (git blob hashes of files under wp-content, exposed as a REST endpoint so fleet tooling can compare a site's code with its repository).
 - WP Cloud Bot Protection control (per-site enforcement of the `wpcloud_bot_protection_enable` filter).
 
 **Text domain:** `a8csp-atlantis`  

@@ -6,6 +6,7 @@ use A8C\SpecialProjects\Atlantis\CLI\BotProtection_Command;
 use A8C\SpecialProjects\Atlantis\CLI\Message_Command;
 use A8C\SpecialProjects\Atlantis\CLI\Module_Command;
 use A8C\SpecialProjects\Atlantis\CLI\Site_Command;
+use A8C\SpecialProjects\Atlantis\REST\File_Hashes_Controller;
 use A8C\SpecialProjects\Atlantis\REST\Force_Update_Check_Controller;
 use A8C\SpecialProjects\Atlantis\REST\Status_Controller;
 
@@ -19,6 +20,7 @@ defined( 'ABSPATH' ) || exit;
  *
  * @phpstan-ignore-next-line
  * @SuppressWarnings(PHPMD.LongVariable)
+ * @SuppressWarnings(PHPMD.CouplingBetweenObjects)
  */
 class Plugin {
 	// region FIELDS AND CONSTANTS
@@ -72,6 +74,16 @@ class Plugin {
 	 * @var Force_Update_Check_Controller
 	 */
 	public Force_Update_Check_Controller $force_update_check_controller;
+
+	/**
+	 * The file-hashes REST controller.
+	 *
+	 * @since   1.7.0
+	 * @version 1.7.0
+	 *
+	 * @var File_Hashes_Controller
+	 */
+	public File_Hashes_Controller $file_hashes_controller;
 
 	// endregion
 
@@ -173,6 +185,9 @@ class Plugin {
 
 		$this->force_update_check_controller = new Force_Update_Check_Controller();
 		$this->force_update_check_controller->initialize();
+
+		$this->file_hashes_controller = new File_Hashes_Controller();
+		$this->file_hashes_controller->initialize();
 
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			\WP_CLI::add_command( 'atlantis module', Module_Command::class );

@@ -252,6 +252,27 @@ WooCommerce is not present). When `refreshed` is `true` it also includes the
 omitted when `refreshed` is `false` (the re-check failed and the previous update
 list was restored).
 
+A file-hashes REST endpoint lets fleet tooling compare a site's code with the
+repository it deploys from without downloading any files. It is gated on
+`manage_options`, or `manage_network_options` on multisite:
+
+```text
+POST /wp-json/a8csp-atlantis/v1/file-hashes
+{"paths": ["themes/example-theme", "mu-plugins/example-loader.php"]}
+```
+
+Each path is a file or folder relative to `wp-content`; a path that leads outside
+`wp-content`, or into `uploads`, is refused. The payload maps every file found,
+relative to `wp-content`, to its git blob hash (`files`), the hash
+`git hash-object --no-filters` gives the same contents, so it compares directly
+with a repository tree. A symlink is hashed by its target, as git stores it, and
+never followed.
+
+Paths that do not exist add nothing. What could not be read is listed in
+`unreadable`: a file, a folder (standing for everything in it), or a requested
+path below a symlinked or locked folder. A request naming more than 1,000 paths,
+or holding more than 20,000 files and folders or 1 GB, is refused before any file is read.
+
 When WP-CLI is available, the plugin registers:
 
 ```sh
