@@ -253,7 +253,7 @@ class File_Hashes_Controller {
 				$found[ $path ] = \is_link( $absolute ) ? 0 : (int) \filesize( $absolute );
 				$bytes         += $found[ $path ];
 			} elseif ( \file_exists( $absolute ) ) {
-				$children = $this->children( $absolute );
+				$children = $this->children( $absolute, static::MAX_FILES - \count( $seen ) - \count( $pending ) );
 				if ( null === $children ) {
 					$unreadable[ $path ] = true;
 				}
@@ -275,22 +275,33 @@ class File_Hashes_Controller {
 	 * could wait forever.
 	 *
 	 * @param string $folder The folder's absolute path.
+	 * @param int    $limit  How many more names the request may hold. One past it is returned, which is enough
+	 *                       to refuse the request without holding every name of a huge folder in memory.
 	 *
 	 * @return string[]|null
 	 */
-	private function children( string $folder ): ?array {
-		$names = \is_dir( $folder ) && \is_readable( $folder ) && \is_executable( $folder ) ? \scandir( $folder ) : false;
-		if ( false === $names ) {
+	private function children( string $folder, int $limit ): ?array {
+		if ( ! \is_dir( $folder ) || ! \is_readable( $folder ) || ! \is_executable( $folder ) ) {
 			return null;
 		}
 
-		foreach ( $names as $name ) {
-			if ( 1 !== \preg_match( '//u', $name ) ) {
-				return null;
+		$names = array();
+		try {
+			foreach ( new \FilesystemIterator( $folder, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::CURRENT_AS_PATHNAME ) as $path ) {
+				$name = \substr( (string) $path, \strlen( $folder ) + 1 );
+				if ( 1 !== \preg_match( '//u', $name ) ) {
+					return null;
+				}
+				$names[] = $name;
+				if ( \count( $names ) > $limit ) {
+					break;
+				}
 			}
+		} catch ( \UnexpectedValueException ) {
+			return null;
 		}
 
-		return \array_values( \array_diff( $names, array( '.', '..' ) ) );
+		return $names;
 	}
 
 	/**
