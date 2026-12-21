@@ -253,7 +253,7 @@ class File_Hashes_Controller {
 				$found[ $path ] = \is_link( $absolute ) ? 0 : (int) \filesize( $absolute );
 				$bytes         += $found[ $path ];
 			} elseif ( \file_exists( $absolute ) ) {
-				$children = $this->children( $absolute, static::MAX_FILES - \count( $seen ) - \count( $pending ) );
+				$children = $this->children( $absolute );
 				if ( null === $children ) {
 					$unreadable[ $path ] = true;
 				}
@@ -274,13 +274,14 @@ class File_Hashes_Controller {
 	 * UTF-8 would be altered in the JSON answer, and a pipe, socket or device is no folder: reading one
 	 * could wait forever.
 	 *
+	 * Reading stops one name past the limit for a whole request: that many refuse it whatever else it holds,
+	 * and a huge folder's names are never all in memory.
+	 *
 	 * @param string $folder The folder's absolute path.
-	 * @param int    $limit  How many more names the request may hold. One past it is returned, which is enough
-	 *                       to refuse the request without holding every name of a huge folder in memory.
 	 *
 	 * @return string[]|null
 	 */
-	private function children( string $folder, int $limit ): ?array {
+	private function children( string $folder ): ?array {
 		if ( ! \is_dir( $folder ) || ! \is_readable( $folder ) || ! \is_executable( $folder ) ) {
 			return null;
 		}
@@ -293,7 +294,7 @@ class File_Hashes_Controller {
 					return null;
 				}
 				$names[] = $name;
-				if ( \count( $names ) > $limit ) {
+				if ( \count( $names ) > static::MAX_FILES ) {
 					break;
 				}
 			}

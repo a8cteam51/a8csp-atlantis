@@ -262,6 +262,16 @@ class FileHashesControllerTestCest {
 			Assert::assertInstanceOf( WP_REST_Response::class, $result );
 			Assert::assertCount( 4, (array) $result->get_data()['files'] );
 		}
+
+		// Whichever child the earlier paths left out must still be found, whatever order the folder lists them in.
+		$children = \array_diff( (array) \scandir( WP_CONTENT_DIR . '/' . self::FIXTURE ), array( '.', '..' ) );
+		foreach ( $children as $left_out ) {
+			$paths   = \array_map( static fn( string $child ): string => self::FIXTURE . '/' . $child, \array_values( \array_diff( $children, array( $left_out ) ) ) );
+			$paths[] = self::FIXTURE;
+			$result  = $enough->create_item( $this->make_request( $paths ) );
+			Assert::assertInstanceOf( WP_REST_Response::class, $result );
+			Assert::assertCount( 4, (array) $result->get_data()['files'], "`$left_out` was asked for only through its folder." );
+		}
 	}
 
 	/**
