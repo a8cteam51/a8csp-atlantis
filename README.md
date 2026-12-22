@@ -38,7 +38,7 @@ Plugin metadata from `a8csp-atlantis.php`:
 
 - Plugin name: `A8CSP Atlantis`
 - Text domain: `a8csp-atlantis`
-- Version: `1.7.0`
+- Version: `1.7.1`
 - Requires WordPress: `6.8+`
 - Tested up to WordPress: `7.0`
 - Requires PHP: `8.2+`
@@ -194,6 +194,8 @@ team's own sites:
   WordPress.com the site's RUM data is tagged as a Special Projects site's.
 - The `Atlantis` admin menu, the Modules and Messages screens, and message
   notices are limited to administrators with an Automattic email address.
+- Only administrators can create application passwords. Existing ones keep
+  working, and anyone can still revoke their own.
 - Footer credit links carry Special Projects referral parameters.
 - Admin notices about held-back updates name the Special Projects team as the
   contact.

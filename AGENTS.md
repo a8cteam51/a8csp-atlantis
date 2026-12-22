@@ -86,6 +86,7 @@ All modules extend `AbstractModule`:
 Atlantis is a public plugin, so installing it does not make a site one the team manages. Anything that only makes sense on the team's own sites must be gated on `a8csp_atlantis_is_managed_site()` (`includes/miscellaneous.php`), which reads the `a8csp_atlantis_managed_site` option or the `A8CSP_ATLANTIS_MANAGED_SITE` constant:
 
 - forced WooCommerce/Sensei tracking and the Special Projects RUM tag;
+- creating application passwords limited to administrators;
 - admin screens limited to Automatticians — gate screens with `a8csp_atlantis_current_user_can_manage()`, not `a8csp_atlantis_is_automattician()` directly;
 - referral parameters on Colophon links and team-worded admin notices.
 

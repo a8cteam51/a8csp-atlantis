@@ -208,18 +208,15 @@ class Plugin {
 	 * incident, independent of module settings. Add filters here when needed and
 	 * remove them once the corresponding upstream fix has shipped.
 	 *
-	 * Currently empty — no mitigations are active. (The previous
-	 * `wp_img_tag_add_auto_sizes` disable was removed once the upstream
-	 * Gutenberg fix shipped.)
-	 *
 	 * @since   1.2.2
-	 * @version 1.2.4
+	 * @version 1.7.1
 	 *
 	 * @return  void
 	 */
 	private function register_core_compat_filters(): void {
-		// Intentionally empty. Register temporary core-compatibility filters here
-		// during an incident, then remove them once the upstream fix is released.
+		// Any logged-in user can create an application password, and bots do it from subscriber accounts.
+		\add_filter( 'map_meta_cap', array( $this, 'require_admin_to_create_application_passwords' ), 10, 2 );
+		\add_action( 'load-authorize-application.php', array( $this, 'block_authorize_application_screen' ) );
 	}
 
 	// endregion
@@ -251,6 +248,57 @@ class Plugin {
 			// files have settled.
 			error_log( 'A8CSP Atlantis: initialization skipped this request — ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 		}
+	}
+
+	/**
+	 * Requires an administrator to create application passwords on a managed site.
+	 *
+	 * Existing application passwords keep working, and their owners can still list and revoke them. The
+	 * `wp_is_application_passwords_available_for_user` filter is not used because WordPress also checks it
+	 * at sign-in, which would lock out the passwords already in use.
+	 *
+	 * The parameters are untyped because this runs on every capability check, and some plugins pass values
+	 * that are not strings.
+	 *
+	 * @since   1.7.1
+	 * @version 1.7.1
+	 *
+	 * @param   string[] $caps The primitive capabilities required of the user.
+	 * @param   string   $cap  The capability being checked.
+	 *
+	 * @return  string[]
+	 */
+	public function require_admin_to_create_application_passwords( $caps, $cap ) {
+		if ( 'create_app_password' === $cap && a8csp_atlantis_is_managed_site() ) {
+			$caps[] = 'manage_options';
+		}
+
+		return $caps;
+	}
+
+	/**
+	 * Closes the Authorize Application screen to users who may not create application passwords.
+	 *
+	 * That screen creates one for the current user without checking the capability.
+	 *
+	 * @since   1.7.1
+	 * @version 1.7.1
+	 *
+	 * @return  void
+	 */
+	public function block_authorize_application_screen(): void {
+		if ( \current_user_can( 'create_app_password', \get_current_user_id() ) ) {
+			return;
+		}
+
+		\wp_die(
+			\esc_html__( 'Only administrators can create application passwords on this site.', 'a8csp-atlantis' ),
+			\esc_html__( 'Cannot Authorize Application', 'a8csp-atlantis' ),
+			array(
+				'response'  => 403,
+				'back_link' => true,
+			)
+		);
 	}
 
 	// endregion
