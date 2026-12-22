@@ -130,6 +130,9 @@ class File_Hashes_Controller {
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	public function create_item( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
+		// PHP remembers for minutes, across requests, where a symlink led, and would open a file through one that
+		// has since become a real folder.
+		\clearstatcache( true );
 		$root = \realpath( WP_CONTENT_DIR );
 		if ( false === $root ) {
 			return new \WP_Error( 'a8csp_atlantis_no_content_dir', \__( 'The wp-content folder cannot be read.', 'a8csp-atlantis' ), array( 'status' => 500 ) );
@@ -205,7 +208,7 @@ class File_Hashes_Controller {
 	}
 
 	/**
-	 * Whether every folder above a path is a real folder that can be entered.
+	 * Whether there is anything at a path, and every folder above it is a real folder that can be entered.
 	 *
 	 * A symlinked folder is never followed, wherever it leads, and nothing can be said about what a locked
 	 * one holds, so a path below either is noted as unreadable rather than taken to be missing.
@@ -226,7 +229,7 @@ class File_Hashes_Controller {
 			}
 		}
 
-		return true;
+		return \is_link( $root . '/' . $relative ) || \file_exists( $root . '/' . $relative );
 	}
 
 	/**
@@ -252,7 +255,8 @@ class File_Hashes_Controller {
 			if ( \is_link( $absolute ) || \is_file( $absolute ) ) {
 				$found[ $path ] = \is_link( $absolute ) ? 0 : (int) \filesize( $absolute );
 				$bytes         += $found[ $path ];
-			} elseif ( \file_exists( $absolute ) ) {
+			} else {
+				// Something that went away since its folder listed it is no folder either, so it is noted as unreadable.
 				$children = $this->children( $absolute );
 				if ( null === $children ) {
 					$unreadable[ $path ] = true;

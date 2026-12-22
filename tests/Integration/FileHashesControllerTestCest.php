@@ -154,6 +154,24 @@ class FileHashesControllerTestCest {
 	}
 
 	/**
+	 * A symlinked folder that became a real one is read from the disk, not from where PHP remembers it led.
+	 * The shell makes the swap, because PHP's own functions would clear that memory.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function a_replaced_symlink_is_read_afresh( IntegrationTester $i ): void {
+		$root = WP_CONTENT_DIR . '/' . self::FIXTURE;
+		symlink( 'sub', $root . '/swapped' );
+		Assert::assertSame( "<?php\n", file_get_contents( $root . '/swapped/nested.php' ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		exec( sprintf( 'cd %s && rm swapped && mkdir swapped && echo edited > swapped/nested.php', escapeshellarg( $root ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_exec
+
+		$path = self::FIXTURE . '/swapped/nested.php';
+		Assert::assertSame( array( $path => sha1( "blob 7\0edited\n" ) ), $this->request( array( $path ) )['files'] );
+	}
+
+	/**
 	 * A locked folder or file is named itself, its readable siblings are still hashed, and a path asked for
 	 * below the folder is unreadable rather than missing.
 	 *
@@ -223,7 +241,7 @@ class FileHashesControllerTestCest {
 	 * @return void
 	 */
 	public function paths_outside_wp_content_are_refused( IntegrationTester $i ): void {
-		foreach ( array( '../wp-config.php', '/etc/passwd', self::FIXTURE . '/../../wp-config.php', '', '/', '.', './' . self::FIXTURE, self::FIXTURE . '/./sub', self::FIXTURE . '//sub', self::FIXTURE . "\0", 'uploads', 'uploads/2026' ) as $path ) {
+		foreach ( array( '../wp-config.php', '/etc/passwd', self::FIXTURE . '/../../wp-config.php', '', '/', '.', './' . self::FIXTURE, self::FIXTURE . '/./sub', self::FIXTURE . '//sub', self::FIXTURE . "\0", 'uploads', 'uploads/2026', 'Uploads/2026' ) as $path ) {
 			$result = ( new File_Hashes_Controller() )->create_item( $this->make_request( array( $path ) ) );
 
 			Assert::assertInstanceOf( WP_Error::class, $result, "The path \"$path\" must be refused." );
@@ -252,6 +270,12 @@ class FileHashesControllerTestCest {
 			Assert::assertInstanceOf( WP_Error::class, $result );
 			Assert::assertSame( 'a8csp_atlantis_too_many_files', $result->get_error_code() );
 		}
+
+		// A flat folder is refused however much of it was listed before the limit stopped the listing.
+		$flat = new class() extends File_Hashes_Controller {
+			protected const MAX_FILES = 2;
+		};
+		Assert::assertInstanceOf( WP_Error::class, $flat->create_item( $this->make_request( array( self::FIXTURE ) ) ) );
 
 		$enough = new class() extends File_Hashes_Controller {
 			protected const MAX_FILES = 6;
