@@ -154,12 +154,12 @@ class File_Hashes_Controller {
 			return $refusal;
 		}
 
-		// An excluded path is taken as visited already.
-		$seen       = \array_fill_keys( \array_filter( $exclude, '\is_string' ), true );
+		$excluded   = \array_fill_keys( \array_filter( $exclude, '\is_string' ), true );
+		$seen       = array();
 		$found      = array();
 		$unreadable = array();
 		foreach ( \array_unique( \array_filter( $paths, '\is_string' ) ) as $relative ) {
-			$within_limit = $this->is_reachable( $root, $relative, $unreadable ) ? $this->collect( $root, $relative, $seen, $found, $unreadable ) : true;
+			$within_limit = $this->is_reachable( $root, $relative, $unreadable ) ? $this->collect( $root, $relative, $excluded, $seen, $found, $unreadable ) : true;
 			if ( ! $within_limit ) {
 				return new \WP_Error(
 					'a8csp_atlantis_too_many_files',
@@ -246,17 +246,19 @@ class File_Hashes_Controller {
 
 	/**
 	 * Lists a file, or every file under a folder, without reading any contents. Requested paths may overlap,
-	 * so what an earlier one led to is neither walked nor counted again.
+	 * so what an earlier one led to is neither walked nor counted again. An excluded path is left out of the
+	 * folder that holds it, and a requested one is hashed whatever is excluded.
 	 *
 	 * @param string              $root       The resolved wp-content folder.
 	 * @param string              $relative   The path, relative to wp-content.
-	 * @param array<string, bool> $seen       The files and folders visited so far or excluded, as keys.
+	 * @param array<string, bool> $excluded   The files and folders to leave out, as keys.
+	 * @param array<string, bool> $seen       The files and folders visited so far, as keys.
 	 * @param array<string, int>  $found      The sizes of the files found so far, by path relative to wp-content.
 	 * @param array<string, bool> $unreadable The paths that could not be read so far, as keys.
 	 *
 	 * @return bool False once the request holds more than it may.
 	 */
-	private function collect( string $root, string $relative, array &$seen, array &$found, array &$unreadable ): bool {
+	private function collect( string $root, string $relative, array $excluded, array &$seen, array &$found, array &$unreadable ): bool {
 		$pending = \array_diff_key( array( $relative => true ), $seen );
 		$bytes   = \array_sum( $found );
 		while ( array() !== $pending ) {
@@ -274,7 +276,7 @@ class File_Hashes_Controller {
 					$unreadable[ $path ] = true;
 				}
 				$paths    = \array_map( static fn( string $child ): string => $path . '/' . $child, $children ?? array() );
-				$pending += \array_diff_key( \array_fill_keys( $paths, true ), $seen );
+				$pending += \array_diff_key( \array_fill_keys( $paths, true ), $seen, $excluded );
 			}
 
 			if ( \count( $seen ) + \count( $pending ) > static::MAX_FILES || $bytes > static::MAX_BYTES ) {

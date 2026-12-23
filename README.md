@@ -272,8 +272,8 @@ never followed.
 
 An optional `exclude` list names files or folders to leave out of the folders in
 `paths`, such as an installed `node_modules` that a deploy never touches. An
-excluded folder is never opened, so what it holds does not count towards the
-limits below.
+excluded folder is not opened, so what it holds does not count towards the limits
+below. A path named in `paths` itself is always hashed, even if `exclude` covers it.
 
 Paths that do not exist add nothing. What could not be read is listed in
 `unreadable`: a file, a folder (standing for everything in it), or a requested

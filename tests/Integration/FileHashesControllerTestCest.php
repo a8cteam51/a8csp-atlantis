@@ -300,7 +300,7 @@ class FileHashesControllerTestCest {
 
 	/**
 	 * An excluded file or folder is left out without a word, however it is written, and the rest is still
-	 * hashed. One that does not exist changes nothing.
+	 * hashed. One that does not exist changes nothing, and neither does excluding what was asked for by name.
 	 *
 	 * @param IntegrationTester $i Tester instance.
 	 *
@@ -311,11 +311,17 @@ class FileHashesControllerTestCest {
 
 		Assert::assertSame( array( self::FIXTURE . '/empty.txt', self::FIXTURE . '/hello.txt' ), array_keys( $data['files'] ) );
 		Assert::assertSame( array(), $data['unreadable'] );
+
+		foreach ( array( '/sub', '/sub/nested.php' ) as $named ) {
+			$data = $this->request( array( self::FIXTURE . $named ), array( self::FIXTURE . '/sub' ) );
+			Assert::assertSame( array( self::FIXTURE . '/sub/nested.php' ), array_keys( $data['files'] ) );
+		}
 	}
 
 	/**
-	 * What an excluded folder holds does not count towards the limit, so one huge folder does not cost the
-	 * request everything beside it. The fixture is six entries, two of them `sub` and the file in it.
+	 * Neither an excluded folder nor what it holds counts towards the limit, so one huge folder does not cost
+	 * the request everything beside it, and a long list of exclusions costs nothing. The fixture is six
+	 * entries, two of them `sub` and the file in it.
 	 *
 	 * @param IntegrationTester $i Tester instance.
 	 *
@@ -323,11 +329,12 @@ class FileHashesControllerTestCest {
 	 */
 	public function an_excluded_folder_is_not_counted( IntegrationTester $i ): void {
 		$few_files = new class() extends File_Hashes_Controller {
-			protected const MAX_FILES = 5;
+			protected const MAX_FILES = 4;
 		};
+		$exclude   = array( self::FIXTURE . '/sub', self::FIXTURE . '/no-such-folder', 'themes/another-theme' );
 
 		Assert::assertInstanceOf( WP_Error::class, $few_files->create_item( $this->make_request( array( self::FIXTURE ) ) ) );
-		Assert::assertInstanceOf( WP_REST_Response::class, $few_files->create_item( $this->make_request( array( self::FIXTURE ), array( self::FIXTURE . '/sub' ) ) ) );
+		Assert::assertInstanceOf( WP_REST_Response::class, $few_files->create_item( $this->make_request( array( self::FIXTURE ), $exclude ) ) );
 	}
 
 	/**
