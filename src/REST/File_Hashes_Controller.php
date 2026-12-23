@@ -77,13 +77,20 @@ class File_Hashes_Controller {
 					'permission_callback' => array( $this, 'create_item_permissions_check' ),
 					'callback'            => array( $this, 'create_item' ),
 					'args'                => array(
-						'paths' => array(
+						'paths'   => array(
 							'description' => \__( 'Files or folders to hash, relative to wp-content.', 'a8csp-atlantis' ),
 							'type'        => 'array',
 							'items'       => array( 'type' => 'string' ),
 							'minItems'    => 1,
 							'maxItems'    => static::MAX_PATHS,
 							'required'    => true,
+						),
+						'exclude' => array(
+							'description' => \__( 'Files or folders to leave out of the folders in paths, relative to wp-content.', 'a8csp-atlantis' ),
+							'type'        => 'array',
+							'items'       => array( 'type' => 'string' ),
+							'maxItems'    => static::MAX_PATHS,
+							'default'     => array(),
 						),
 					),
 				),
@@ -121,7 +128,9 @@ class File_Hashes_Controller {
 	/**
 	 * Hashes every file under the requested paths.
 	 *
-	 * A path that does not exist adds nothing, so the caller reads a missing folder as missing files.
+	 * A path that does not exist adds nothing, so the caller reads a missing folder as missing files. An
+	 * excluded folder is never opened, so what it holds does not count towards the limits: a deploy leaves
+	 * some folders alone, and one full of installed packages would otherwise cost the caller all the rest.
 	 *
 	 * @phpstan-param \WP_REST_Request<array<string, mixed>> $request
 	 *
@@ -138,16 +147,19 @@ class File_Hashes_Controller {
 			return new \WP_Error( 'a8csp_atlantis_no_content_dir', \__( 'The wp-content folder cannot be read.', 'a8csp-atlantis' ), array( 'status' => 500 ) );
 		}
 
+		$normalize = fn( mixed $path ): string|\WP_Error => $this->normalize_path( (string) $path );
+		$paths     = \array_map( $normalize, (array) $request->get_param( 'paths' ) );
+		$exclude   = \array_map( $normalize, (array) $request->get_param( 'exclude' ) );
+		foreach ( \array_filter( \array_merge( $paths, $exclude ), '\is_wp_error' ) as $refusal ) {
+			return $refusal;
+		}
+
+		$excluded   = \array_fill_keys( \array_filter( $exclude, '\is_string' ), true );
 		$seen       = array();
 		$found      = array();
 		$unreadable = array();
-		foreach ( \array_unique( (array) $request->get_param( 'paths' ) ) as $path ) {
-			$relative = $this->normalize_path( (string) $path );
-			if ( \is_wp_error( $relative ) ) {
-				return $relative;
-			}
-
-			$within_limit = $this->is_reachable( $root, $relative, $unreadable ) ? $this->collect( $root, $relative, $seen, $found, $unreadable ) : true;
+		foreach ( \array_unique( \array_filter( $paths, '\is_string' ) ) as $relative ) {
+			$within_limit = $this->is_reachable( $root, $relative, $unreadable ) ? $this->collect( $root, $relative, $excluded, $seen, $found, $unreadable ) : true;
 			if ( ! $within_limit ) {
 				return new \WP_Error(
 					'a8csp_atlantis_too_many_files',
@@ -234,17 +246,19 @@ class File_Hashes_Controller {
 
 	/**
 	 * Lists a file, or every file under a folder, without reading any contents. Requested paths may overlap,
-	 * so what an earlier one led to is neither walked nor counted again.
+	 * so what an earlier one led to is neither walked nor counted again. An excluded path is left out of the
+	 * folder that holds it, and a requested one is hashed whatever is excluded.
 	 *
 	 * @param string              $root       The resolved wp-content folder.
 	 * @param string              $relative   The path, relative to wp-content.
+	 * @param array<string, bool> $excluded   The files and folders to leave out, as keys.
 	 * @param array<string, bool> $seen       The files and folders visited so far, as keys.
 	 * @param array<string, int>  $found      The sizes of the files found so far, by path relative to wp-content.
 	 * @param array<string, bool> $unreadable The paths that could not be read so far, as keys.
 	 *
 	 * @return bool False once the request holds more than it may.
 	 */
-	private function collect( string $root, string $relative, array &$seen, array &$found, array &$unreadable ): bool {
+	private function collect( string $root, string $relative, array $excluded, array &$seen, array &$found, array &$unreadable ): bool {
 		$pending = \array_diff_key( array( $relative => true ), $seen );
 		$bytes   = \array_sum( $found );
 		while ( array() !== $pending ) {
@@ -257,7 +271,7 @@ class File_Hashes_Controller {
 				$bytes         += $found[ $path ];
 			} else {
 				// Something that went away since its folder listed it is no folder either, so it is noted as unreadable.
-				$children = $this->children( $absolute );
+				$children = $this->children( $absolute, $path, $excluded );
 				if ( null === $children ) {
 					$unreadable[ $path ] = true;
 				}
@@ -274,18 +288,21 @@ class File_Hashes_Controller {
 	}
 
 	/**
-	 * Returns the names in a folder, or null when they cannot all be read or reported. A name that is not
-	 * UTF-8 would be altered in the JSON answer, and a pipe, socket or device is no folder: reading one
-	 * could wait forever.
+	 * Returns the names in a folder that are not excluded, or null when they cannot all be read or reported.
+	 * A name that is not UTF-8 would be altered in the JSON answer, and a pipe, socket or device is no folder:
+	 * reading one could wait forever.
 	 *
 	 * Reading stops one name past the limit for a whole request: that many refuse it whatever else it holds,
-	 * and a huge folder's names are never all in memory.
+	 * and a huge folder's names are never all in memory. An excluded name is passed over before it is counted,
+	 * or leaving it out afterwards could bring a list that was cut short back under the limit.
 	 *
-	 * @param string $folder The folder's absolute path.
+	 * @param string              $folder   The folder's absolute path.
+	 * @param string              $relative The folder's path, relative to wp-content.
+	 * @param array<string, bool> $excluded The files and folders to leave out, as keys.
 	 *
 	 * @return string[]|null
 	 */
-	private function children( string $folder ): ?array {
+	private function children( string $folder, string $relative, array $excluded ): ?array {
 		if ( ! \is_dir( $folder ) || ! \is_readable( $folder ) || ! \is_executable( $folder ) ) {
 			return null;
 		}
@@ -296,6 +313,9 @@ class File_Hashes_Controller {
 				$name = \substr( (string) $path, \strlen( $folder ) + 1 );
 				if ( 1 !== \preg_match( '//u', $name ) ) {
 					return null;
+				}
+				if ( isset( $excluded[ $relative . '/' . $name ] ) ) {
+					continue;
 				}
 				$names[] = $name;
 				if ( \count( $names ) > static::MAX_FILES ) {

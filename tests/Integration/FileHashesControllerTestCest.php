@@ -299,14 +299,95 @@ class FileHashesControllerTestCest {
 	}
 
 	/**
+	 * An excluded file or folder is left out without a word, however it is written, and the rest is still
+	 * hashed. One that does not exist changes nothing, and neither does excluding what was asked for by name.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function excluded_paths_are_left_out( IntegrationTester $i ): void {
+		$data = $this->request( array( self::FIXTURE ), array( self::FIXTURE . '/sub/', self::FIXTURE . '/link', self::FIXTURE . '/no-such-folder' ) );
+
+		Assert::assertSame( array( self::FIXTURE . '/empty.txt', self::FIXTURE . '/hello.txt' ), array_keys( $data['files'] ) );
+		Assert::assertSame( array(), $data['unreadable'] );
+
+		foreach ( array( '/sub', '/sub/nested.php' ) as $named ) {
+			$data = $this->request( array( self::FIXTURE . $named ), array( self::FIXTURE . '/sub' ) );
+			Assert::assertSame( array( self::FIXTURE . '/sub/nested.php' ), array_keys( $data['files'] ) );
+		}
+	}
+
+	/**
+	 * Neither an excluded folder nor what it holds counts towards the limit, so one huge folder does not cost
+	 * the request everything beside it, and a long list of exclusions costs nothing. The fixture is six
+	 * entries, two of them `sub` and the file in it.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function an_excluded_folder_is_not_counted( IntegrationTester $i ): void {
+		$few_files = new class() extends File_Hashes_Controller {
+			protected const MAX_FILES = 4;
+		};
+		$exclude   = array( self::FIXTURE . '/sub', self::FIXTURE . '/no-such-folder', 'themes/another-theme' );
+
+		Assert::assertInstanceOf( WP_Error::class, $few_files->create_item( $this->make_request( array( self::FIXTURE ) ) ) );
+		Assert::assertInstanceOf( WP_REST_Response::class, $few_files->create_item( $this->make_request( array( self::FIXTURE ), $exclude ) ) );
+	}
+
+	/**
+	 * A folder too big to list whole is still refused when some of what it holds is excluded, whatever order
+	 * its names come in. The fixture holds four names, so without any two of them it is still one over.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function a_list_cut_short_is_refused_whatever_is_excluded( IntegrationTester $i ): void {
+		$two_files = new class() extends File_Hashes_Controller {
+			protected const MAX_FILES = 2;
+		};
+		$children  = array( '/empty.txt', '/hello.txt', '/link', '/sub' );
+
+		foreach ( $children as $first ) {
+			foreach ( array_diff( $children, array( $first ) ) as $second ) {
+				$result = $two_files->create_item( $this->make_request( array( self::FIXTURE ), array( self::FIXTURE . $first, self::FIXTURE . $second ) ) );
+				Assert::assertInstanceOf( WP_Error::class, $result, "Excluding `$first` and `$second` must not hide the rest." );
+			}
+		}
+	}
+
+	/**
+	 * An excluded path is held to the same rules as a requested one, so a mistyped one is not ignored, and
+	 * the route's schema limits how many there may be.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function excluded_paths_are_checked( IntegrationTester $i ): void {
+		wp_set_current_user( 1 );
+
+		$result = ( new File_Hashes_Controller() )->create_item( $this->make_request( array( self::FIXTURE ), array( self::FIXTURE . '/../sub' ) ) );
+		Assert::assertInstanceOf( WP_Error::class, $result );
+		Assert::assertSame( 'a8csp_atlantis_invalid_path', $result->get_error_code() );
+
+		Assert::assertSame( 200, rest_do_request( $this->make_request( array( self::FIXTURE ), array( self::FIXTURE . '/sub' ) ) )->get_status() );
+		Assert::assertSame( 400, rest_do_request( $this->make_request( array( self::FIXTURE ), array_fill( 0, 1001, self::FIXTURE . '/sub' ) ) )->get_status() );
+	}
+
+	/**
 	 * Runs the route's callback and returns its payload.
 	 *
-	 * @param string[] $paths The paths to hash.
+	 * @param string[] $paths   The paths to hash.
+	 * @param string[] $exclude The paths to leave out.
 	 *
 	 * @return array{files: array<string, string>, unreadable: string[]}
 	 */
-	private function request( array $paths ): array {
-		$response = ( new File_Hashes_Controller() )->create_item( $this->make_request( $paths ) );
+	private function request( array $paths, array $exclude = array() ): array {
+		$response = ( new File_Hashes_Controller() )->create_item( $this->make_request( $paths, $exclude ) );
 		Assert::assertInstanceOf( WP_REST_Response::class, $response );
 
 		$data          = $response->get_data();
@@ -318,13 +399,17 @@ class FileHashesControllerTestCest {
 	/**
 	 * Builds a request for the given paths.
 	 *
-	 * @param string[] $paths The paths to hash.
+	 * @param string[] $paths   The paths to hash.
+	 * @param string[] $exclude The paths to leave out; none leaves the parameter out altogether.
 	 *
 	 * @return WP_REST_Request
 	 */
-	private function make_request( array $paths ): WP_REST_Request {
+	private function make_request( array $paths, array $exclude = array() ): WP_REST_Request {
 		$request = new WP_REST_Request( 'POST', '/a8csp-atlantis/v1/file-hashes' );
 		$request->set_param( 'paths', $paths );
+		if ( array() !== $exclude ) {
+			$request->set_param( 'exclude', $exclude );
+		}
 
 		return $request;
 	}
