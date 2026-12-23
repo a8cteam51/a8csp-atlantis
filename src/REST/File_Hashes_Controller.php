@@ -271,12 +271,12 @@ class File_Hashes_Controller {
 				$bytes         += $found[ $path ];
 			} else {
 				// Something that went away since its folder listed it is no folder either, so it is noted as unreadable.
-				$children = $this->children( $absolute );
+				$children = $this->children( $absolute, $path, $excluded );
 				if ( null === $children ) {
 					$unreadable[ $path ] = true;
 				}
 				$paths    = \array_map( static fn( string $child ): string => $path . '/' . $child, $children ?? array() );
-				$pending += \array_diff_key( \array_fill_keys( $paths, true ), $seen, $excluded );
+				$pending += \array_diff_key( \array_fill_keys( $paths, true ), $seen );
 			}
 
 			if ( \count( $seen ) + \count( $pending ) > static::MAX_FILES || $bytes > static::MAX_BYTES ) {
@@ -288,18 +288,21 @@ class File_Hashes_Controller {
 	}
 
 	/**
-	 * Returns the names in a folder, or null when they cannot all be read or reported. A name that is not
-	 * UTF-8 would be altered in the JSON answer, and a pipe, socket or device is no folder: reading one
-	 * could wait forever.
+	 * Returns the names in a folder that are not excluded, or null when they cannot all be read or reported.
+	 * A name that is not UTF-8 would be altered in the JSON answer, and a pipe, socket or device is no folder:
+	 * reading one could wait forever.
 	 *
 	 * Reading stops one name past the limit for a whole request: that many refuse it whatever else it holds,
-	 * and a huge folder's names are never all in memory.
+	 * and a huge folder's names are never all in memory. An excluded name is passed over before it is counted,
+	 * or leaving it out afterwards could bring a list that was cut short back under the limit.
 	 *
-	 * @param string $folder The folder's absolute path.
+	 * @param string              $folder   The folder's absolute path.
+	 * @param string              $relative The folder's path, relative to wp-content.
+	 * @param array<string, bool> $excluded The files and folders to leave out, as keys.
 	 *
 	 * @return string[]|null
 	 */
-	private function children( string $folder ): ?array {
+	private function children( string $folder, string $relative, array $excluded ): ?array {
 		if ( ! \is_dir( $folder ) || ! \is_readable( $folder ) || ! \is_executable( $folder ) ) {
 			return null;
 		}
@@ -310,6 +313,9 @@ class File_Hashes_Controller {
 				$name = \substr( (string) $path, \strlen( $folder ) + 1 );
 				if ( 1 !== \preg_match( '//u', $name ) ) {
 					return null;
+				}
+				if ( isset( $excluded[ $relative . '/' . $name ] ) ) {
+					continue;
 				}
 				$names[] = $name;
 				if ( \count( $names ) > static::MAX_FILES ) {

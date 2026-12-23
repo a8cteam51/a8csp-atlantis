@@ -338,6 +338,28 @@ class FileHashesControllerTestCest {
 	}
 
 	/**
+	 * A folder too big to list whole is still refused when some of what it holds is excluded, whatever order
+	 * its names come in. The fixture holds four names, so without any two of them it is still one over.
+	 *
+	 * @param IntegrationTester $i Tester instance.
+	 *
+	 * @return void
+	 */
+	public function a_list_cut_short_is_refused_whatever_is_excluded( IntegrationTester $i ): void {
+		$two_files = new class() extends File_Hashes_Controller {
+			protected const MAX_FILES = 2;
+		};
+		$children  = array( '/empty.txt', '/hello.txt', '/link', '/sub' );
+
+		foreach ( $children as $first ) {
+			foreach ( array_diff( $children, array( $first ) ) as $second ) {
+				$result = $two_files->create_item( $this->make_request( array( self::FIXTURE ), array( self::FIXTURE . $first, self::FIXTURE . $second ) ) );
+				Assert::assertInstanceOf( WP_Error::class, $result, "Excluding `$first` and `$second` must not hide the rest." );
+			}
+		}
+	}
+
+	/**
 	 * An excluded path is held to the same rules as a requested one, so a mistyped one is not ignored, and
 	 * the route's schema limits how many there may be.
 	 *
