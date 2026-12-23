@@ -77,13 +77,20 @@ class File_Hashes_Controller {
 					'permission_callback' => array( $this, 'create_item_permissions_check' ),
 					'callback'            => array( $this, 'create_item' ),
 					'args'                => array(
-						'paths' => array(
+						'paths'   => array(
 							'description' => \__( 'Files or folders to hash, relative to wp-content.', 'a8csp-atlantis' ),
 							'type'        => 'array',
 							'items'       => array( 'type' => 'string' ),
 							'minItems'    => 1,
 							'maxItems'    => static::MAX_PATHS,
 							'required'    => true,
+						),
+						'exclude' => array(
+							'description' => \__( 'Files or folders to leave out of the folders in paths, relative to wp-content.', 'a8csp-atlantis' ),
+							'type'        => 'array',
+							'items'       => array( 'type' => 'string' ),
+							'maxItems'    => static::MAX_PATHS,
+							'default'     => array(),
 						),
 					),
 				),
@@ -121,7 +128,9 @@ class File_Hashes_Controller {
 	/**
 	 * Hashes every file under the requested paths.
 	 *
-	 * A path that does not exist adds nothing, so the caller reads a missing folder as missing files.
+	 * A path that does not exist adds nothing, so the caller reads a missing folder as missing files. An
+	 * excluded folder is never opened, so what it holds does not count towards the limits: a deploy leaves
+	 * some folders alone, and one full of installed packages would otherwise cost the caller all the rest.
 	 *
 	 * @phpstan-param \WP_REST_Request<array<string, mixed>> $request
 	 *
@@ -138,15 +147,18 @@ class File_Hashes_Controller {
 			return new \WP_Error( 'a8csp_atlantis_no_content_dir', \__( 'The wp-content folder cannot be read.', 'a8csp-atlantis' ), array( 'status' => 500 ) );
 		}
 
-		$seen       = array();
+		$normalize = fn( mixed $path ): string|\WP_Error => $this->normalize_path( (string) $path );
+		$paths     = \array_map( $normalize, (array) $request->get_param( 'paths' ) );
+		$exclude   = \array_map( $normalize, (array) $request->get_param( 'exclude' ) );
+		foreach ( \array_filter( \array_merge( $paths, $exclude ), '\is_wp_error' ) as $refusal ) {
+			return $refusal;
+		}
+
+		// An excluded path is taken as visited already.
+		$seen       = \array_fill_keys( \array_filter( $exclude, '\is_string' ), true );
 		$found      = array();
 		$unreadable = array();
-		foreach ( \array_unique( (array) $request->get_param( 'paths' ) ) as $path ) {
-			$relative = $this->normalize_path( (string) $path );
-			if ( \is_wp_error( $relative ) ) {
-				return $relative;
-			}
-
+		foreach ( \array_unique( \array_filter( $paths, '\is_string' ) ) as $relative ) {
 			$within_limit = $this->is_reachable( $root, $relative, $unreadable ) ? $this->collect( $root, $relative, $seen, $found, $unreadable ) : true;
 			if ( ! $within_limit ) {
 				return new \WP_Error(
@@ -238,7 +250,7 @@ class File_Hashes_Controller {
 	 *
 	 * @param string              $root       The resolved wp-content folder.
 	 * @param string              $relative   The path, relative to wp-content.
-	 * @param array<string, bool> $seen       The files and folders visited so far, as keys.
+	 * @param array<string, bool> $seen       The files and folders visited so far or excluded, as keys.
 	 * @param array<string, int>  $found      The sizes of the files found so far, by path relative to wp-content.
 	 * @param array<string, bool> $unreadable The paths that could not be read so far, as keys.
 	 *

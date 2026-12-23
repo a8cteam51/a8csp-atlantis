@@ -260,7 +260,7 @@ repository it deploys from without downloading any files. It is gated on
 
 ```text
 POST /wp-json/a8csp-atlantis/v1/file-hashes
-{"paths": ["themes/example-theme", "mu-plugins/example-loader.php"]}
+{"paths": ["themes/example-theme", "mu-plugins/example-loader.php"], "exclude": ["themes/example-theme/node_modules"]}
 ```
 
 Each path is a file or folder relative to `wp-content`; a path that leads outside
@@ -269,6 +269,11 @@ relative to `wp-content`, to its git blob hash (`files`), the hash
 `git hash-object --no-filters` gives the same contents, so it compares directly
 with a repository tree. A symlink is hashed by its target, as git stores it, and
 never followed.
+
+An optional `exclude` list names files or folders to leave out of the folders in
+`paths`, such as an installed `node_modules` that a deploy never touches. An
+excluded folder is never opened, so what it holds does not count towards the
+limits below.
 
 Paths that do not exist add nothing. What could not be read is listed in
 `unreadable`: a file, a folder (standing for everything in it), or a requested
